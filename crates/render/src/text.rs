@@ -424,13 +424,27 @@ mod tests {
         let m = f.measure("Hello RustyNote", &d, 0.0);
         assert!(m.width > 0.0, "width {}", m.width);
         assert_eq!(m.lines, 1);
+
+        // 中英混排：两者都必须量出正宽度。
+        //
+        // 这里不比较「中文一定比拉丁更宽」——不同平台落到的回退字体度量不同
+        // （CI 的 ubuntu 上两者几乎相同），那种断言把字体实现细节写死了。
+        // 真正要保证的是：CJK 不会量成 0，且全角字的推进量在合理量级。
         let m2 = f.measure("希沃白板 RustyNote", &d, 0.0);
+        assert!(m2.width > 0.0, "中文应量出正宽度: {}", m2.width);
+        assert_eq!(m2.lines, 1);
+        // 6 个全角汉字，按 0.6em 下限估算（正常约 1.0em）
+        let cjk_floor = 6.0 * d.size * 0.6;
         assert!(
-            m2.width > m.width,
-            "中文应更宽: {} vs {}",
+            m2.width >= cjk_floor,
+            "6 个漢字的宽度 {:.2} 低于下限 {:.2}",
             m2.width,
-            m.width
+            cjk_floor
         );
+
+        // 换行宽度受限时必须折成多行
+        let m3 = f.measure("希沃白板 RustyNote 是一套离线白板", &d, d.size * 4.0);
+        assert!(m3.lines >= 2, "限宽后应换行，lines={}", m3.lines);
     }
 
     #[test]
