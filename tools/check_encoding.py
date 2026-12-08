@@ -20,6 +20,7 @@ SIGS = ['锛屻', '銆傜', '鐨勶紝', '涓€', '閫氳繃', '鏂囦欢', '�
         '妗ｆ', '鍏冪礌', '鐢诲竷', '鎶曞睆', '鏈嶅姟鍣', '榛樿', '缂栬瘧', '鏂囨。', '鍔犲瘑', '缂撳']
 
 root = 'D:\\RustyNote'
+SELF = os.path.abspath(__file__)
 problems = []
 checked = 0
 for dirpath, dirnames, filenames in os.walk(root):
@@ -29,6 +30,8 @@ for dirpath, dirnames, filenames in os.walk(root):
         if ext not in TEXT_EXT and fn not in NO_EXT_OK:
             continue
         p = os.path.join(dirpath, fn)
+        if os.path.abspath(p) == SELF:
+            continue  # 本文件含有特征词表，会自匹配
         try:
             raw = open(p, 'rb').read()
         except OSError:

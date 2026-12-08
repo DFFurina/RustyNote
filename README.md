@@ -55,6 +55,7 @@ An offline-first interactive whiteboard and screen-casting tool for Windows, mac
 - 三平台：Windows、macOS、Linux 同一套 crate 边界，CI 三平台矩阵编译 + 测试。
 - 离线：不引入任何外部服务，没有云信令、没有遥测、没有账号；热点场景只需两台设备处于同一链路。
 - 启动速度与流畅度是硬指标：release 构建开 LTO 与单 codegen unit（见 `Cargo.toml`），渲染走 wgpu 增量批次，导出与缩略图走 CPU 软渲染，不阻塞窗口。
+- 实测（Windows 10 / D3D12 WARP 软件光栅化 / 8 核）：冷启动到首帧 **225–246 ms**（窗口与 GPU 就绪 192 ms）；两进程离线投屏回环一次会话收到 **206 帧** 1280×720。完整数据与复现命令见 [docs/verification.md](docs/verification.md)。
 
 ## 快速开始
 
@@ -93,7 +94,7 @@ rnote convert lesson.rnote lesson.pdf --dpi 96 --jpeg-quality 85
 rnote doctor
 ```
 
-实现状态（2026-12-08 核对）：`crates/app` 的 `rustynote` 入口已落地——窗口与两趟渲染（画布趟 + egui 趟）、工具会话状态机、投屏桥接、录制与缩略图缓存都已接上；`crates/cli` 的 `rnote` 入口仍是占位骨架，上表命令的实现在途，见 [docs/roadmap.md](docs/roadmap.md)。
+实现状态（2026-12-08 核对）：`crates/app` 的 `rustynote` 入口与 `crates/cli` 的 `rnote` 入口都已落地，上表命令全部可用，并已在本地逐条跑通（演示课件生成 / 导出 PNG+PDF / 两进程离线投屏回环 / 冷启动计时），实测数据见 [docs/verification.md](docs/verification.md)；后续计划见 [docs/roadmap.md](docs/roadmap.md)。
 
 首次跑记得先格式化：
 
@@ -198,7 +199,7 @@ RustyNote/
 │  ├─ app/          主程序 rustynote：窗口事件循环、输入分发、工具会话、视口控制
 │  └─ cli/          命令行 rnote：投屏收发、格式转换、诊断
 ├─ scripts/         build.ps1（Windows）/ build.sh（macOS、Linux）
-├─ docs/            architecture.md、roadmap.md、analysis/（原软件链路分析）
+├─ docs/            architecture.md、verification.md、roadmap.md、analysis/（原软件链路分析）
 ├─ .github/         workflows/ci.yml、workflows/release.yml
 ├─ Cargo.toml       工作区成员、依赖锁定（[workspace.dependencies]）、release profile
 └─ LICENSE          MIT
