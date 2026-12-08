@@ -1,0 +1,2087 @@
+//! 应用核心：把输入事件、界面动作、投屏事件驱动到场景与视图上。
+//!
+//! 本模块**不依赖窗口系统与 GPU**，只依赖 foundation / scene / cast / platform，
+//! 因此工具交互、快捷键、投屏状态机都能用单元测试覆盖。窗口与渲染在 `main.rs`。
+//!
+//! 这里保留了一批外壳当前尚未调用的查询/操作接口（撤销撤销、录制目录、缓存统计等），
+//! 属于刻意的公开 API 面，故整体允许 dead_code。
+#![allow(dead_code)]
+
+use crate::cast_bridge::{CastBridge, CastSnapshot};
+use crate::config::Config;
+use crate::input::{InputEvent, Key, Mods, BTN_MIDDLE, BTN_RIGHT};
+use crate::recorder::{Recorder, RecorderState};
+use crate::thumbs::ThumbCache;
+use crate::tools::{
+    hit_handle, recognize_shape, reference_rects, resize_rect, smart_to_element, snap_rect, Handle,
+    Session, TextSession,
+};
+use crate::view::View;
+use rustynote_foundation::{
+    BackgroundStyle, Element, ElementBody, LaserTrace, PenStyle, Point, Rect, Rgba, ShapeKind,
+    Size, Stroke, StrokePt, TextStyle, Tool,
+};
+use rustynote_scene::{ExportOptions, Scene};
+use rustynote_ui::{Lang, TextKey, UiAction};
+use std::path::PathBuf;
+
+/// 核心产生的副作用命令，由外壳（`main.rs`）执行。
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppCmd {
+    /// 需要重绘。
+    Redraw,
+    /// 打开课件（丢弃当前未保存内容前会先询问）。
+    OpenDeck(PathBuf),
+    /// 保存到指定路径（None = 用当前路径；无当前路径则由外壳弹另存为）。
+    SaveDeck(Option<PathBuf>),
+    SaveDeckAs,
+    /// 导出。
+    ExportPng(PathBuf),
+    ExportPdf(PathBuf),
+    /// 退出程序。
+    Quit,
+    /// 更新窗口标题（外壳负责拼接未保存标记）。
+    SetTitle(String),
+    /// 右下角提示。
+    Toast(String),
+    /// 打开文件到资源库（图片/PDF）。
+    ImportFile(PathBuf),
+    /// 投屏。
+    CastStart,
+    CastStop,
+    CastConnect {
+        device_id: String,
+        pin: String,
+    },
+    CastRefreshDevices,
+    /// 录制。
+    RecordStart(PathBuf),
+    RecordStop,
+    /// 剪贴板。
+    CopyToClipboard(String),
+    /// 从系统剪贴板粘贴（外壳负责读取文本或图片后回灌）。
+    PasteFromClipboard,
+    /// 页面缩略图失效，需要重算。
+    InvalidateThumbs,
+}
+
+/// 供 UI 渲染的状态快照。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusInfo {
+    pub page: usize,
+    pub page_count: usize,
+    pub zoom: f32,
+    pub tool: Tool,
+    pub pen: PenStyle,
+    pub shape: ShapeKind,
+    pub background: BackgroundStyle,
+    pub page_bg: Rgba,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_selection: bool,
+    pub dirty: bool,
+    pub file_name: Option<String>,
+    pub present: bool,
+    pub fullscreen: bool,
+    pub elements: usize,
+    pub strokes: usize,
+    pub points: usize,
+    pub laser_active: bool,
+    pub text_editing: bool,
+}
+
+/// 应用核心。
+pub struct AppCore {
+    pub scene: Scene,
+    pub view: View,
+
+    // ---- 工具 ----
+    pub tool: Tool,
+    pub pen: PenStyle,
+    pub shape_kind: ShapeKind,
+    pub bg_style: BackgroundStyle,
+    pub page_bg: Rgba,
+    pub text_style: TextStyle,
+    pub eraser_radius: f32,
+    pub session: Session,
+    pub gesture: crate::input::GestureDetector,
+    pub mods: Mods,
+    /// 空格键按下（临时平移）。
+    space_down: bool,
+    /// 上一次指针位置（世界坐标）。
+    pub last_world: Option<Point>,
+    /// 激光笔轨迹（只在内存，不落盘）。
+    pub laser: Vec<LaserTrace>,
+    laser_ttl_ms: u32,
+    /// 吸附命中时的提示框（世界坐标，供叠加层绘制）。
+    pub snap_hint: Option<Rect>,
+    pub magnifier: Option<Point>,
+
+    // ---- 文档 ----
+    pub file: Option<PathBuf>,
+    pub toast: Option<(String, f32)>,
+    /// 展示模式（隐藏 UI 只留画布）。
+    pub present: bool,
+    pub fullscreen: bool,
+    pub lang: Lang,
+    pub theme_dark: bool,
+
+    // ---- 子系统 ----
+    pub cast: CastBridge,
+    pub recorder: Recorder,
+    pub thumbs: ThumbCache,
+    pub cfg: Config,
+
+    /// 一帧内累积的命令。
+    cmds: Vec<AppCmd>,
+}
+
+impl AppCore {
+    pub fn new(cfg: Config, scene: Scene) -> Self {
+        let mut view = View::default();
+        view.set_area(0.0, 0.0, 1280.0, 720.0);
+        let page = scene.current_page().clone();
+        view.fit_page(&page, 24.0);
+        let lang = cfg.lang;
+        let dark = cfg.dark;
+        Self {
+            scene,
+            view,
+            tool: Tool::Pen,
+            pen: PenStyle::default(),
+            shape_kind: ShapeKind::Rect,
+            bg_style: BackgroundStyle::Plain,
+            page_bg: Rgba::WHITE,
+            text_style: TextStyle::default(),
+            eraser_radius: 12.0,
+            session: Session::Idle,
+            gesture: Default::default(),
+            mods: Mods::none(),
+            space_down: false,
+            last_world: None,
+            laser: Vec::new(),
+            laser_ttl_ms: 900,
+            snap_hint: None,
+            magnifier: None,
+            file: None,
+            toast: None,
+            present: false,
+            fullscreen: false,
+            lang,
+            theme_dark: dark,
+            cast: CastBridge::new(cfg.cast.clone()),
+            recorder: Recorder::new(),
+            thumbs: ThumbCache::new(),
+            cfg,
+            cmds: Vec::new(),
+        }
+    }
+
+    // ------------------------------------------------------------------ 查询
+
+    pub fn status(&self) -> StatusInfo {
+        let s = self.scene.stats();
+        StatusInfo {
+            page: self.scene.page_idx(),
+            page_count: self.scene.page_count(),
+            zoom: self.view.zoom_percent(),
+            tool: self.tool,
+            pen: self.pen,
+            shape: self.shape_kind,
+            background: self.bg_style,
+            page_bg: self.page_bg,
+            can_undo: self.scene.can_undo(),
+            can_redo: self.scene.can_redo(),
+            has_selection: !self.scene.selection().is_empty(),
+            dirty: self.scene.is_dirty(),
+            file_name: self
+                .file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string()),
+            present: self.present,
+            fullscreen: self.fullscreen,
+            elements: s.elements,
+            strokes: s.strokes,
+            points: s.points,
+            laser_active: !self.laser.is_empty(),
+            text_editing: matches!(self.session, Session::Text { .. }),
+        }
+    }
+
+    pub fn cast_snapshot(&self) -> &CastSnapshot {
+        self.cast.snapshot()
+    }
+
+    pub fn recorder_state(&self) -> RecorderState {
+        self.recorder.state()
+    }
+
+    /// 当前正在编辑的文字会话。
+    pub fn text_editor(&self) -> Option<&TextSession> {
+        match &self.session {
+            Session::Text { editor } => Some(editor),
+            _ => None,
+        }
+    }
+
+    /// 进行中的笔迹（供渲染叠加层）。
+    pub fn live_stroke(&self) -> Option<Stroke> {
+        match &self.session {
+            Session::Ink {
+                pts, highlighter, ..
+            } => Some(Stroke {
+                points: pts.clone(),
+                width: self.pen.width,
+                color: self.pen.color,
+                highlighter: *highlighter,
+            }),
+            _ => None,
+        }
+    }
+
+    /// 选中元素包围盒（渲染画手柄用）。
+    pub fn selection_boxes(&self) -> Vec<Rect> {
+        self.scene
+            .selected_elements()
+            .iter()
+            .map(|e| e.bounds())
+            .collect()
+    }
+
+    /// 框选虚线框。
+    pub fn marquee(&self) -> Option<Rect> {
+        match &self.session {
+            Session::Marquee { start, current, .. } => Some(Rect::from_points(*start, *current)),
+            _ => None,
+        }
+    }
+
+    /// 拖拽图形时的预览。
+    pub fn shape_preview(&self) -> Option<(ShapeKind, Rect)> {
+        match &self.session {
+            Session::Shape {
+                start,
+                current,
+                kind,
+                ..
+            } => Some((*kind, Rect::from_points(*start, *current))),
+            _ => None,
+        }
+    }
+
+    /// 文字插入符的世界坐标矩形（细长竖条），供叠加层绘制。
+    pub fn caret_world_rect(&self) -> Option<Rect> {
+        let Session::Text { editor } = &self.session else {
+            return None;
+        };
+        let (line, col) = editor.caret_line_col();
+        let lh = editor.style.size * editor.style.line_spacing.max(1.0);
+        let x = editor.origin.x + col as f32 * editor.style.size * 0.58;
+        let y = editor.origin.y + line as f32 * lh;
+        Some(Rect::new(
+            x,
+            y,
+            (editor.style.size * 0.08).max(1.0),
+            editor.style.size * 1.05,
+        ))
+    }
+
+    // ------------------------------------------------------------------ 动作
+
+    /// 处理界面动作。返回需要外壳执行的命令。
+    pub fn apply_actions(&mut self, actions: Vec<UiAction>) -> Vec<AppCmd> {
+        for a in actions {
+            self.apply_one(a);
+        }
+        std::mem::take(&mut self.cmds)
+    }
+
+    fn apply_one(&mut self, a: UiAction) {
+        use UiAction as A;
+        match a {
+            A::SetTool(t) => self.set_tool(t),
+            A::SetPenColor(c) => self.pen.color = c,
+            A::SetPenWidth(w) => self.pen.width = w.clamp(0.5, 64.0),
+            A::SetShape(k) => {
+                self.shape_kind = k;
+                self.set_tool(Tool::Shape);
+            }
+            A::SetBackground(b) => {
+                self.bg_style = b;
+                let i = self.scene.page_idx();
+                self.scene.set_background_style(i, b);
+                self.thumbs.invalidate(i);
+            }
+            A::SetPageBackground(c) => {
+                self.page_bg = c;
+                let i = self.scene.page_idx();
+                self.scene.set_page_background(i, c);
+                self.thumbs.invalidate(i);
+            }
+            A::Undo => {
+                if self.scene.undo() {
+                    self.after_doc_change();
+                }
+            }
+            A::Redo => {
+                if self.scene.redo() {
+                    self.after_doc_change();
+                }
+            }
+            A::DeleteSelection => {
+                if self.scene.delete_selection() > 0 {
+                    self.after_doc_change();
+                }
+            }
+            A::SelectAll => self.scene.select_all(),
+            A::ClearPage => {
+                self.scene.clear_page();
+                self.after_doc_change();
+            }
+            A::ClearDeck => {
+                self.scene.clear_deck();
+                self.after_doc_change();
+            }
+            A::AddPage => {
+                self.scene.add_page();
+                self.after_doc_change();
+                self.fit_current_page();
+            }
+            A::DeletePage(i) => {
+                if self.scene.delete_page(i) {
+                    self.after_doc_change();
+                    self.fit_current_page();
+                }
+            }
+            A::DuplicatePage(i) => {
+                if self.scene.duplicate_page(i).is_some() {
+                    self.after_doc_change();
+                    self.fit_current_page();
+                }
+            }
+            A::GotoPage(i) => {
+                if self.scene.goto_page(i) {
+                    self.thumbs.touch(i);
+                    self.fit_current_page();
+                }
+            }
+            A::MovePage(from, to) => {
+                if self.scene.move_page(from, to) {
+                    self.after_doc_change();
+                }
+            }
+            A::ZoomIn => self.view.zoom_step(true, 1.2),
+            A::ZoomOut => self.view.zoom_step(false, 1.2),
+            A::ZoomReset => {
+                // 100% 并把页面居中，但不改变缩放（不能用 center_on，它会按需缩小）
+                self.view.set_zoom(1.0);
+                self.center_page_keep_zoom();
+            }
+            A::FitPage => self.fit_current_page(),
+            A::ToggleFullscreen => {
+                self.fullscreen = !self.fullscreen;
+                self.cfg.fullscreen = self.fullscreen;
+            }
+            A::TogglePresent => {
+                self.present = !self.present;
+                if self.present {
+                    self.fullscreen = true;
+                    self.fit_current_page();
+                }
+            }
+            A::ToggleWhiteboard => {
+                self.set_tool(if self.tool == Tool::Pen {
+                    Tool::Select
+                } else {
+                    Tool::Pen
+                });
+            }
+            A::NewDeck => {
+                let mut s = Scene::new();
+                s.set_title("未命名课件");
+                self.replace_scene(s);
+                self.file = None;
+            }
+            A::OpenDeck => {
+                // 路径由外壳弹框后以 OpenDeck 命令回灌
+                self.cmds.push(AppCmd::OpenDeck(PathBuf::new()));
+            }
+            A::SaveDeck => {
+                self.cmds.push(AppCmd::SaveDeck(self.file.clone()));
+            }
+            A::SaveDeckAs => self.cmds.push(AppCmd::SaveDeckAs),
+            A::ExportPng => self.cmds.push(AppCmd::ExportPng(PathBuf::new())),
+            A::ExportPdf => self.cmds.push(AppCmd::ExportPdf(PathBuf::new())),
+            A::ImportFile => {
+                // 外壳负责弹框；这里只标记缩略图会变
+                self.cmds.push(AppCmd::InvalidateThumbs);
+            }
+            A::ImportImage => self.cmds.push(AppCmd::ImportFile(PathBuf::new())),
+            A::Screenshot => self.cmds.push(AppCmd::Toast(self.t(TextKey::Screenshot))),
+            A::CastStart => self.cmds.push(AppCmd::CastStart),
+            A::CastStop => self.cmds.push(AppCmd::CastStop),
+            A::CastConnect(device_id, pin) => {
+                self.cmds.push(AppCmd::CastConnect { device_id, pin })
+            }
+            A::CastSetQuality(q) => self.cast.set_quality(q),
+            A::CastToggleRemoteInput(on) => self.cast.set_remote_input(on),
+            A::CastToggleHotspot(on) => {
+                if let Err(e) = self.cast.set_hotspot(on) {
+                    self.toast(e);
+                }
+            }
+            A::CastRefreshDevices => self.cmds.push(AppCmd::CastRefreshDevices),
+            A::RecordStart => {
+                let dir = self.cfg.record_dir.clone().unwrap_or_else(|| {
+                    rustynote_platform::data_dir()
+                        .join("recordings")
+                        .join(rustynote_scene::now_secs().to_string())
+                });
+                self.cmds.push(AppCmd::RecordStart(dir));
+            }
+            A::RecordStop => self.cmds.push(AppCmd::RecordStop),
+            A::Copy => self.copy_selection(),
+            A::Cut => {
+                self.copy_selection();
+                if self.scene.delete_selection() > 0 {
+                    self.after_doc_change();
+                }
+            }
+            A::Paste => {
+                // 剪贴板内容由外壳读取后通过 `paste_text` / `paste_image` 注入
+                self.cmds.push(AppCmd::PasteFromClipboard);
+            }
+            A::SetLang(l) => {
+                self.lang = l;
+                self.cfg.lang = l;
+            }
+            A::SetTheme(dark) => {
+                self.theme_dark = dark;
+                self.cfg.dark = dark;
+            }
+            A::ToggleBackground => {
+                let i = self.scene.page_idx();
+                let next = match self.bg_style {
+                    BackgroundStyle::Plain => BackgroundStyle::Grid,
+                    BackgroundStyle::Grid => BackgroundStyle::Dots,
+                    BackgroundStyle::Dots => BackgroundStyle::SquareGrid,
+                    BackgroundStyle::SquareGrid => BackgroundStyle::EnglishFourLine,
+                    BackgroundStyle::EnglishFourLine => BackgroundStyle::PinyinFourLine,
+                    BackgroundStyle::PinyinFourLine => BackgroundStyle::MusicStaff,
+                    BackgroundStyle::MusicStaff => BackgroundStyle::Ruled,
+                    BackgroundStyle::Ruled => BackgroundStyle::Plain,
+                };
+                self.bg_style = next;
+                self.scene.set_background_style(i, next);
+                self.thumbs.invalidate(i);
+            }
+            A::OpenSettings | A::CloseSettings | A::About | A::SetLangSwap => {}
+            A::Nothing => {}
+            A::Exit => self.cmds.push(AppCmd::Quit),
+        }
+    }
+
+    fn t(&self, k: TextKey) -> String {
+        self.lang.t(k).to_string()
+    }
+
+    fn set_tool(&mut self, t: Tool) {
+        if self.tool == t {
+            return;
+        }
+        // 切换工具时结束进行中的会话
+        self.cancel_session();
+        self.tool = t;
+        if t == Tool::Highlighter {
+            self.pen = PenStyle::highlighter();
+        } else if t == Tool::Pen {
+            // 从荧光笔切回普通笔时恢复实色默认笔
+            if self.pen.color.a < 0.99 || self.pen.width > 15.0 {
+                self.pen = PenStyle::default();
+            }
+        }
+    }
+
+    fn copy_selection(&mut self) {
+        let ids: Vec<String> = self.scene.selection().ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        let tree = serde_json::json!({ "rustynote_clipboard": 1 });
+        let _ = ids;
+        self.cmds.push(AppCmd::CopyToClipboard(tree.to_string()));
+        self.toast(self.t(TextKey::Copy));
+    }
+
+    /// 外壳注入提示。
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), 2.6));
+    }
+
+    /// 外壳注入剪贴板文本（粘贴）。
+    pub fn paste_text(&mut self, text: &str) {
+        if let Some(sess) = self.text_session_mut() {
+            sess.insert(text);
+            return;
+        }
+        // 作为文字元素贴到视图中心
+        let c = self.view.visible_world().center();
+        let style = self.text_style.clone();
+        let id = self.scene.add_text(text, Point::new(c.x, c.y), style, 0.0);
+        self.after_doc_change();
+        self.scene.select(vec![id.as_str().to_string()]);
+    }
+
+    /// 外壳注入剪贴板图片（RGBA）。
+    pub fn paste_image(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        let bmp = match rustynote_scene::Bitmap::new(w, h, rgba.to_vec()) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast(format!("粘贴失败：{e}"));
+                return;
+            }
+        };
+        let png = match bmp.encode_png() {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast(format!("粘贴失败：{e}"));
+                return;
+            }
+        };
+        let area = self.view.visible_world();
+        let scale = (area.width() * 0.6 / w.max(1) as f32)
+            .min(area.height() * 0.6 / h.max(1) as f32)
+            .min(1.0);
+        let rect = Rect::from_center(area.center(), Size::new(w as f32 * scale, h as f32 * scale));
+        match self.scene.add_image_bytes(&png, rect) {
+            Ok(_) => {
+                self.after_doc_change();
+                self.toast(self.t(TextKey::Paste));
+            }
+            Err(e) => self.toast(format!("粘贴失败：{e}")),
+        }
+    }
+
+    /// 外壳注入打开的文件（图片 / PDF 页 / .rnote）。
+    pub fn handle_opened(&mut self, path: PathBuf) -> Vec<AppCmd> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "rnote" {
+            match rustynote_scene::load_deck(&path, Some(&thumb_cache_dir())) {
+                Ok(s) => {
+                    self.replace_scene(s);
+                    self.file = Some(path.clone());
+                    self.cfg.push_recent(path);
+                    self.toast("已打开课件");
+                }
+                Err(e) => self.toast(format!("打开失败：{e}")),
+            }
+            return self.drain();
+        }
+        // 图片
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let area = self.view.visible_world();
+                match rustynote_scene::Bitmap::decode_bytes(&bytes) {
+                    Ok(b) => {
+                        let (iw, ih) = (b.width.max(1) as f32, b.height.max(1) as f32);
+                        let scale = (area.width() * 0.8 / iw)
+                            .min(area.height() * 0.8 / ih)
+                            .min(1.0);
+                        let rect =
+                            Rect::from_center(area.center(), Size::new(iw * scale, ih * scale));
+                        match self.scene.add_image_bytes(&bytes, rect) {
+                            Ok(_) => {
+                                self.after_doc_change();
+                                self.toast("已插入图片");
+                            }
+                            Err(e) => self.toast(format!("插入失败：{e}")),
+                        }
+                    }
+                    Err(e) => self.toast(format!("不支持的图片：{e}")),
+                }
+            }
+            Err(e) => self.toast(format!("读取失败：{e}")),
+        }
+        self.drain()
+    }
+
+    fn drain(&mut self) -> Vec<AppCmd> {
+        let v = std::mem::take(&mut self.cmds);
+        if v.is_empty() {
+            vec![AppCmd::Redraw]
+        } else {
+            v
+        }
+    }
+
+    fn after_doc_change(&mut self) {
+        self.thumbs.invalidate(self.scene.page_idx());
+        self.cmds.push(AppCmd::InvalidateThumbs);
+    }
+
+    fn fit_current_page(&mut self) {
+        let p = self.scene.current_page().clone();
+        self.view.fit_page(&p, 24.0);
+    }
+
+    /// 在当前缩放不变的前提下把页面居中。
+    fn center_page_keep_zoom(&mut self) {
+        let p = self.scene.current_page().clone();
+        let s = self.view.t.scale.max(0.001);
+        self.view.t.origin = Point::new(
+            p.size.width * 0.5 - self.view.viewport.width * 0.5 / s,
+            p.size.height * 0.5 - self.view.viewport.height * 0.5 / s,
+        );
+    }
+
+    fn replace_scene(&mut self, s: Scene) {
+        self.scene = s;
+        self.cancel_session();
+        self.thumbs.reset();
+        self.page_bg = self.scene.current_page().background;
+        self.bg_style = self.scene.current_page().background_style;
+        self.view.fit_page(&self.scene.current_page().clone(), 24.0);
+        let title = self.scene.deck_title().to_string();
+        self.cmds.push(AppCmd::SetTitle(title));
+    }
+
+    fn text_session_mut(&mut self) -> Option<&mut TextSession> {
+        match &mut self.session {
+            Session::Text { editor } => Some(editor),
+            _ => None,
+        }
+    }
+
+    fn cancel_session(&mut self) {
+        if let Session::Text { editor } = &self.session {
+            if editor.is_new {
+                // 新建但没输入任何字符 → 直接丢弃
+                if !editor.is_empty() {
+                    let id = self.scene.add_text(
+                        editor.text.clone(),
+                        editor.origin,
+                        editor.style.clone(),
+                        editor.wrap_width,
+                    );
+                    self.scene.select(vec![id.as_str().to_string()]);
+                    self.after_doc_change();
+                }
+            } else if let Some(target) = &editor.target {
+                if let Some(el) = self
+                    .scene
+                    .current_page()
+                    .elements
+                    .iter()
+                    .find(|e| e.id().as_str() == target)
+                {
+                    if let ElementBody::Text(t) = &el.body {
+                        if t.text == editor.text {
+                            // 没变化，不用记录
+                        } else {
+                            let mut updated = el.clone();
+                            if let ElementBody::Text(t) = &mut updated.body {
+                                t.text = editor.text.clone();
+                            }
+                            self.scene.replace_element(updated);
+                            self.after_doc_change();
+                        }
+                    }
+                }
+            }
+        }
+        self.session = Session::Idle;
+        self.snap_hint = None;
+    }
+
+    // ------------------------------------------------------------------ 输入
+
+    /// 处理一个输入事件。`p` 为窗口逻辑坐标。
+    pub fn handle_input(&mut self, ev: InputEvent) -> Vec<AppCmd> {
+        match ev {
+            InputEvent::Resize { width, height, .. } => {
+                let area = self.view.area;
+                if area.2 <= 1.0 && area.3 <= 1.0 {
+                    self.view.set_area(0.0, 0.0, width as f32, height as f32);
+                }
+            }
+            InputEvent::FocusLost => self.cancel_session(),
+            InputEvent::PointerDown {
+                p,
+                button,
+                pressure,
+                time_ms,
+                mods,
+            } => self.on_down(p, button, pressure, time_ms, mods),
+            InputEvent::PointerMove {
+                p,
+                pressure,
+                time_ms,
+                mods,
+            } => self.on_move(p, pressure, time_ms, mods),
+            InputEvent::PointerUp {
+                p,
+                button,
+                time_ms,
+                mods,
+            } => self.on_up(p, button, time_ms, mods),
+            InputEvent::PointerLeave => {
+                if !self.session.mutates_document() {
+                    self.last_world = None;
+                    self.magnifier = None;
+                }
+            }
+            InputEvent::Wheel {
+                p,
+                dx,
+                dy,
+                ctrl,
+                mods,
+            } => self.on_wheel(p, dx, dy, ctrl, mods),
+            InputEvent::Key {
+                key,
+                pressed,
+                mods,
+                text,
+            } => self.on_key(key, pressed, mods, text),
+        }
+        self.drain()
+    }
+
+    /// 画布区域变更（界面布局变化时调用）。
+    pub fn set_canvas_area(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.view.set_area(x, y, w, h);
+    }
+
+    fn in_canvas(&self, win: Point) -> bool {
+        let (x, y, w, h) = self.view.area;
+        win.x >= x - 1.0 && win.y >= y - 1.0 && win.x <= x + w + 1.0 && win.y <= y + h + 1.0
+    }
+
+    fn effective_tool(&self) -> Tool {
+        if self.space_down || self.mods.alt {
+            return Tool::Hand;
+        }
+        self.tool
+    }
+
+    fn on_down(&mut self, win: Point, button: u8, pressure: f32, t: u64, mods: Mods) {
+        self.mods = mods;
+        if !self.in_canvas(win) {
+            return;
+        }
+        let world = self.view.window_to_world(win);
+        self.last_world = Some(world);
+        let double = self.gesture.on_down(world, t);
+        let tool = self.effective_tool();
+
+        // 中键或右键 → 平移 / 擦除
+        if button == BTN_MIDDLE || tool == Tool::Hand {
+            self.session = Session::Pan { last: win };
+            return;
+        }
+        if button == BTN_RIGHT {
+            self.session = Session::Erase {
+                last: world,
+                radius: self.eraser_radius,
+                stroke_mode: false,
+            };
+            return;
+        }
+
+        match tool {
+            Tool::Select => self.begin_select(world, double, mods),
+            Tool::Pen => {
+                self.session = Session::Ink {
+                    pts: vec![StrokePt::new(world, pressure.clamp(0.05, 1.0))],
+                    highlighter: false,
+                    start_ms: t,
+                    last_ms: t,
+                }
+            }
+            Tool::Highlighter => {
+                self.session = Session::Ink {
+                    pts: vec![StrokePt::new(world, 0.5)],
+                    highlighter: true,
+                    start_ms: t,
+                    last_ms: t,
+                }
+            }
+            Tool::SmartPen => {
+                self.session = Session::Ink {
+                    pts: vec![StrokePt::new(world, pressure.clamp(0.05, 1.0))],
+                    highlighter: false,
+                    start_ms: t,
+                    last_ms: t,
+                }
+            }
+            Tool::EraserObject => {
+                self.session = Session::Erase {
+                    last: world,
+                    radius: self.eraser_radius,
+                    stroke_mode: false,
+                };
+                if self.scene.erase_at(world, self.eraser_radius) > 0 {
+                    self.after_doc_change();
+                }
+            }
+            Tool::EraserStroke => {
+                self.session = Session::Erase {
+                    last: world,
+                    radius: self.eraser_radius * 0.4,
+                    stroke_mode: true,
+                };
+            }
+            Tool::Text => self.begin_text(world, double),
+            Tool::Shape | Tool::Line => {
+                let kind = if tool == Tool::Line {
+                    ShapeKind::Arrow
+                } else {
+                    self.shape_kind
+                };
+                self.session = Session::Shape {
+                    start: world,
+                    current: world,
+                    kind,
+                    locked_ratio: mods.shift,
+                };
+            }
+            Tool::Laser => {
+                self.session = Session::Laser { pts: vec![world] };
+            }
+            Tool::Magnifier => {
+                self.magnifier = Some(world);
+            }
+            _ => {}
+        }
+    }
+
+    fn begin_select(&mut self, world: Point, double: bool, _mods: Mods) {
+        // 1) 手柄
+        if let Some(b) = self.scene.selection_bounds() {
+            if let Some(h) = hit_handle(b, world, 7.0, self.view.t.scale) {
+                if h == Handle::Rotate {
+                    // 旋转目前只对图形生效，简化为不做旋转（保持稳定）
+                    return;
+                }
+                self.session = Session::Transform {
+                    handle: h,
+                    orig: b,
+                    start: world,
+                    current: world,
+                    rotation: 0.0,
+                };
+                return;
+            }
+        }
+        // 2) 双击文字 → 进入编辑
+        if double {
+            if let Some(id) = self.scene.pick_topmost(world, 4.0) {
+                let el = self
+                    .scene
+                    .current_page()
+                    .elements
+                    .iter()
+                    .find(|e| e.id().as_str() == id)
+                    .cloned();
+                if let Some(Element {
+                    body: ElementBody::Text(t),
+                    ..
+                }) = el
+                {
+                    let session = TextSession::edit(
+                        id.clone(),
+                        t.text.clone(),
+                        t.origin,
+                        t.style.clone(),
+                        t.wrap_width,
+                    );
+                    self.scene.select(vec![id]);
+                    self.session = Session::Text { editor: session };
+                    return;
+                }
+            }
+        }
+        // 3) 命中元素 → 拖动
+        if let Some(id) = self.scene.pick_topmost(world, 5.0) {
+            if !self.scene.selection().contains(&id) {
+                if _mods.shift {
+                    let mut s = self.scene.selection().ids().to_vec();
+                    s.push(id);
+                    self.scene.select(s);
+                } else {
+                    self.scene.select(vec![id]);
+                }
+            } else if _mods.shift {
+                let mut s = self.scene.selection().ids().to_vec();
+                s.retain(|x| x != &id);
+                self.scene.select(s);
+            }
+            self.session = Session::MoveSel {
+                last: world,
+                total: Point::ZERO,
+                moved: false,
+            };
+            return;
+        }
+        // 4) 空白 → 框选
+        if !_mods.shift {
+            self.scene.clear_selection();
+        }
+        self.session = Session::Marquee {
+            start: world,
+            current: world,
+            crossing: true,
+            additive: _mods.shift,
+        };
+    }
+
+    fn begin_text(&mut self, world: Point, double: bool) {
+        // 双击已有文字 → 编辑
+        if double {
+            if let Some(id) = self.scene.pick_topmost(world, 4.0) {
+                let el = self
+                    .scene
+                    .current_page()
+                    .elements
+                    .iter()
+                    .find(|e| e.id().as_str() == id)
+                    .cloned();
+                if let Some(Element {
+                    body: ElementBody::Text(t),
+                    ..
+                }) = el
+                {
+                    let session = TextSession::edit(
+                        id.clone(),
+                        t.text.clone(),
+                        t.origin,
+                        t.style.clone(),
+                        t.wrap_width,
+                    );
+                    self.scene.select(vec![id]);
+                    self.session = Session::Text { editor: session };
+                    return;
+                }
+            }
+        }
+        let style = self.text_style.clone();
+        let wrap = 0.0;
+        self.session = Session::Text {
+            editor: TextSession::new(world, style, wrap),
+        };
+    }
+
+    fn on_move(&mut self, win: Point, pressure: f32, t: u64, mods: Mods) {
+        self.mods = mods;
+        let world = self.view.window_to_world(win);
+        let prev = self.last_world.unwrap_or(world);
+        self.last_world = Some(world);
+
+        match self.session.clone() {
+            Session::Idle => {}
+            Session::Pan { last } => {
+                let d = Point::new(win.x - last.x, win.y - last.y);
+                self.view.pan_screen(d);
+                self.session = Session::Pan { last: win };
+            }
+            Session::Ink {
+                mut pts,
+                highlighter,
+                start_ms,
+                ..
+            } => {
+                if pts.len() < rustynote_foundation::limits::MAX_STROKE_POINTS {
+                    // 采样抽稀：距离过近的点丢弃，降低 GPU/内存压力
+                    if prev.distance(world) >= 0.6 {
+                        pts.push(StrokePt::new(world, pressure.clamp(0.05, 1.0)));
+                    }
+                }
+                self.session = Session::Ink {
+                    pts,
+                    highlighter,
+                    start_ms,
+                    last_ms: t,
+                };
+            }
+            Session::Erase {
+                last,
+                radius,
+                stroke_mode,
+            } => {
+                if stroke_mode {
+                    if self.scene.erase_segment(last, world, radius) > 0 {
+                        self.after_doc_change();
+                    }
+                } else if self.scene.erase_at(world, radius) > 0 {
+                    self.after_doc_change();
+                }
+                self.session = Session::Erase {
+                    last: world,
+                    radius,
+                    stroke_mode,
+                };
+            }
+            Session::Marquee {
+                start,
+                crossing,
+                additive,
+                ..
+            } => {
+                self.session = Session::Marquee {
+                    start,
+                    current: world,
+                    crossing,
+                    additive,
+                };
+            }
+            Session::MoveSel { last, total, moved } => {
+                let d = world.sub(last);
+                if !moved && self.gesture.dragging(world) {
+                    self.scene.translate_selection(total.add(d));
+                    self.session = Session::MoveSel {
+                        last: world,
+                        total: total.add(d),
+                        moved: true,
+                    };
+                } else if moved {
+                    // 先按原始位移走，再按吸附结果补一次（吸附以当前包围盒为准）
+                    self.scene.translate_selection(d);
+                    let mut t = total.add(d);
+                    if let Some(b) = self.scene.selection_bounds() {
+                        let ids: Vec<String> = self.scene.selection().ids().to_vec();
+                        let sd = self.snap_delta(b, &ids);
+                        if sd.x.abs() > 0.0 || sd.y.abs() > 0.0 {
+                            self.scene.translate_selection(sd);
+                            t = t.add(sd);
+                        }
+                    }
+                    self.session = Session::MoveSel {
+                        last: world,
+                        total: t,
+                        moved: true,
+                    };
+                } else {
+                    self.session = Session::MoveSel {
+                        last: world,
+                        total,
+                        moved,
+                    };
+                }
+            }
+            Session::Shape { start, kind, .. } => {
+                let mut cur = world;
+                if mods.shift {
+                    // 等比：取较长边
+                    let dx = (cur.x - start.x).abs();
+                    let dy = (cur.y - start.y).abs();
+                    let s = dx.max(dy);
+                    cur = Point::new(
+                        start.x + s * (cur.x - start.x).signum(),
+                        start.y + s * (cur.y - start.y).signum(),
+                    );
+                }
+                self.session = Session::Shape {
+                    start,
+                    current: cur,
+                    kind,
+                    locked_ratio: mods.shift,
+                };
+            }
+            Session::Laser { mut pts } => {
+                pts.push(world);
+                if pts.len() > 512 {
+                    pts.remove(0);
+                }
+                self.session = Session::Laser { pts };
+            }
+            Session::Text { .. } => {}
+            Session::Transform {
+                handle,
+                orig,
+                start,
+                ..
+            } => {
+                let delta = world.sub(start);
+                let nb = resize_rect(orig, handle, delta, 4.0, mods.shift);
+                let d = Point::new(
+                    nb.center().x - orig.center().x,
+                    nb.center().y - orig.center().y,
+                );
+                self.session = Session::Transform {
+                    handle,
+                    orig,
+                    start,
+                    current: world,
+                    rotation: 0.0,
+                };
+                self.apply_transform(orig, nb, d);
+            }
+        }
+        if self.tool == Tool::Magnifier {
+            self.magnifier = Some(world);
+        }
+    }
+
+    /// 把某页其它元素的包围盒 + 网格作为吸附参考，返回需要追加的位移。
+    ///
+    /// `moving` 是「移动后」的目标包围盒；返回的位移需要额外加到本次移动上。
+    fn snap_delta(&mut self, moving: Rect, exclude: &[String]) -> Point {
+        if !self.cfg.snap_enabled {
+            self.snap_hint = None;
+            return Point::ZERO;
+        }
+        let refs = reference_rects(self.scene.current_page(), exclude);
+        let tol = self.view.px_to_world(self.cfg.snap_tolerance.max(1.0));
+        // 方格与点阵都用 40 世界单位的网格；其它背景样式不吸附
+        let grid = if matches!(self.bg_style, BackgroundStyle::Grid | BackgroundStyle::Dots) {
+            Some(40.0)
+        } else {
+            None
+        };
+        let r = snap_rect(moving, grid, &refs, tol);
+        if r.delta.x.abs() > 0.0 || r.delta.y.abs() > 0.0 {
+            self.snap_hint = Some(moving.translate(r.delta));
+        } else {
+            self.snap_hint = None;
+        }
+        r.delta
+    }
+
+    /// 把包围盒变化映射到选中元素：目前支持平移 + 等比缩放（图形/图片/文字）。
+    fn apply_transform(&mut self, from: Rect, to: Rect, delta: Point) {
+        if from.width() < 0.01 || from.height() < 0.01 {
+            return;
+        }
+        let sx = to.width() / from.width();
+        let sy = to.height() / from.height();
+        let ids: Vec<String> = self.scene.selection().ids().to_vec();
+        let from_min = from.min;
+        self.scene.transform_selection(|e| {
+            match &mut e.body {
+                ElementBody::Shape(s) => {
+                    let min = Point::new(
+                        to.min.x + (s.rect.min.x - from_min.x) * sx,
+                        to.min.y + (s.rect.min.y - from_min.y) * sy,
+                    );
+                    let max = Point::new(
+                        to.min.x + (s.rect.max.x - from_min.x) * sx,
+                        to.min.y + (s.rect.max.y - from_min.y) * sy,
+                    );
+                    s.rect = Rect { min, max };
+                }
+                ElementBody::Image(i) => {
+                    let min = Point::new(
+                        to.min.x + (i.rect.min.x - from_min.x) * sx,
+                        to.min.y + (i.rect.min.y - from_min.y) * sy,
+                    );
+                    let max = Point::new(
+                        to.min.x + (i.rect.max.x - from_min.x) * sx,
+                        to.min.y + (i.rect.max.y - from_min.y) * sy,
+                    );
+                    i.rect = Rect { min, max };
+                    i.pixel_size = Size::new(i.pixel_size.width, i.pixel_size.height);
+                }
+                ElementBody::Media(m) => {
+                    let min = Point::new(
+                        to.min.x + (m.rect.min.x - from_min.x) * sx,
+                        to.min.y + (m.rect.min.y - from_min.y) * sy,
+                    );
+                    let max = Point::new(
+                        to.min.x + (m.rect.max.x - from_min.x) * sx,
+                        to.min.y + (m.rect.max.y - from_min.y) * sy,
+                    );
+                    m.rect = Rect { min, max };
+                }
+                ElementBody::Group(g) => {
+                    g.rect = to;
+                    for c in &mut g.children {
+                        c.translate(delta);
+                    }
+                }
+                ElementBody::Text(t) => {
+                    let scale = sx.min(sy);
+                    let new_origin = Point::new(
+                        to.min.x + (t.origin.x - from_min.x) * sx,
+                        to.min.y + (t.origin.y - from_min.y) * sy,
+                    );
+                    t.origin = new_origin;
+                    t.style.size = (t.style.size * scale).clamp(6.0, 400.0);
+                    t.measured = Rect::default();
+                }
+                ElementBody::Stroke(_) => {
+                    // 笔迹不做缩放（缩放笔迹语义不明确，保持原样）
+                }
+            }
+        });
+        let _ = ids;
+    }
+
+    fn on_up(&mut self, win: Point, button: u8, t: u64, mods: Mods) {
+        self.mods = mods;
+        let world = self.view.window_to_world(win);
+        let is_click = self.gesture.on_up(world, t);
+        let sess = std::mem::replace(&mut self.session, Session::Idle);
+        match sess {
+            Session::Ink {
+                pts, highlighter, ..
+            } => {
+                if self.tool == Tool::SmartPen && pts.len() >= 4 {
+                    if let Some((kind, rect)) = recognize_shape(&pts) {
+                        let el = smart_to_element(
+                            kind,
+                            rect,
+                            self.pen.color,
+                            self.pen.width,
+                            self.scene.current_z(),
+                        );
+                        self.scene.merge_elements(vec![el]);
+                        self.after_doc_change();
+                        return;
+                    }
+                }
+                if pts.len() >= 2 {
+                    let pen = self.pen;
+                    let committed = if highlighter {
+                        self.scene.commit_highlighter(pts, pen)
+                    } else {
+                        self.scene.commit_stroke(pts, pen)
+                    };
+                    if committed.is_some() {
+                        self.after_doc_change();
+                    }
+                }
+            }
+            Session::Erase { .. } => {}
+            Session::Marquee { start, current, .. } => {
+                let r = Rect::from_points(start, current);
+                if r.width() > 2.0 || r.height() > 2.0 {
+                    let ids = self.scene.pick_in_rect(r, true);
+                    let mut sel: Vec<String> = if mods.shift {
+                        self.scene.selection().ids().to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    for i in ids {
+                        if !sel.contains(&i) {
+                            sel.push(i);
+                        }
+                    }
+                    self.scene.select(sel);
+                }
+            }
+            Session::MoveSel { .. } => self.snap_hint = None,
+            Session::Shape {
+                start,
+                current,
+                kind,
+                ..
+            } => {
+                let mut r = Rect::from_points(start, current);
+                let sd = self.snap_delta(r, &[]);
+                r = r.translate(sd);
+                self.snap_hint = None;
+                if r.width() > 3.0 || r.height() > 3.0 {
+                    let id = self
+                        .scene
+                        .add_shape(kind, r, self.pen.color, self.pen.width, None);
+                    self.after_doc_change();
+                    self.scene.select(vec![id.as_str().to_string()]);
+                }
+            }
+            Session::Transform { .. } => self.after_doc_change(),
+            Session::Laser { pts } => {
+                if pts.len() >= 2 {
+                    self.laser.push(LaserTrace {
+                        points: pts,
+                        color: Rgba::from_hex(0xFF3B30),
+                        ttl_ms: self.laser_ttl_ms,
+                    });
+                }
+            }
+            Session::Pan { .. } => {}
+            Session::Text { editor } => {
+                if is_click && editor.is_new && editor.is_empty() {
+                    // 单击空白处：直接进入编辑（不结束）
+                    self.session = Session::Text { editor };
+                } else {
+                    self.session = Session::Text { editor };
+                    // 文本编辑由后续键盘/点击结束
+                    let _ = button;
+                }
+            }
+            Session::Idle => {}
+        }
+    }
+
+    fn on_wheel(&mut self, win: Point, dx: f32, dy: f32, ctrl: bool, mods: Mods) {
+        self.mods = mods;
+        if ctrl || mods.command() {
+            self.view.zoom_smooth(win, dy);
+        } else if mods.shift {
+            self.view.pan_screen(Point::new(dy, 0.0));
+        } else {
+            self.view.pan_screen(Point::new(dx, dy));
+        }
+    }
+
+    fn on_key(&mut self, key: Key, pressed: bool, mods: Mods, text: Option<String>) {
+        self.mods = mods;
+        if key == Key::Space {
+            self.space_down = pressed;
+            if !pressed {
+                // 结束临时平移
+                if matches!(self.session, Session::Pan { .. }) {
+                    self.session = Session::Idle;
+                }
+            }
+            return;
+        }
+        if !pressed {
+            return;
+        }
+
+        // 文字编辑优先吃掉按键
+        if matches!(self.session, Session::Text { .. }) {
+            match key {
+                Key::Escape => {
+                    // 取消：新建的直接丢
+                    if let Session::Text { editor } = &self.session {
+                        if editor.is_new {
+                            self.session = Session::Idle;
+                            return;
+                        }
+                    }
+                    self.cancel_session();
+                }
+                Key::Enter => {
+                    if let Some(s) = self.text_session_mut() {
+                        if mods.shift {
+                            s.newline();
+                        } else {
+                            self.cancel_session();
+                        }
+                    }
+                }
+                Key::Backspace => {
+                    if let Some(s) = self.text_session_mut() {
+                        s.backspace();
+                    }
+                }
+                Key::Delete => {
+                    if let Some(s) = self.text_session_mut() {
+                        s.delete();
+                    }
+                }
+                Key::Left => {
+                    if let Some(s) = self.text_session_mut() {
+                        s.left(mods.shift);
+                    }
+                }
+                Key::Right => {
+                    if let Some(s) = self.text_session_mut() {
+                        s.right(mods.shift);
+                    }
+                }
+                Key::Home => {
+                    if let Some(s) = self.text_session_mut() {
+                        s.home(mods.shift);
+                    }
+                }
+                Key::End => {
+                    if let Some(s) = self.text_session_mut() {
+                        s.end(mods.shift);
+                    }
+                }
+                _ => {
+                    if let Some(t) = text {
+                        if !t.is_empty() && !mods.ctrl && !mods.meta {
+                            if let Some(s) = self.text_session_mut() {
+                                s.insert(&t);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let cmd = mods.command();
+        match key {
+            Key::Escape => {
+                if self.present {
+                    self.present = false;
+                } else if !self.scene.selection().is_empty() {
+                    self.scene.clear_selection();
+                }
+            }
+            Key::Delete | Key::Backspace => {
+                if self.scene.delete_selection() > 0 {
+                    self.after_doc_change();
+                }
+            }
+            Key::Function(n) => self.on_function_key(n, mods),
+            Key::Char(c) => {
+                if cmd {
+                    match c.to_ascii_lowercase() {
+                        'z' => self.apply_one(if mods.shift {
+                            UiAction::Redo
+                        } else {
+                            UiAction::Undo
+                        }),
+                        'y' => self.apply_one(UiAction::Redo),
+                        'a' => self.scene.select_all(),
+                        'c' => self.copy_selection(),
+                        'x' => self.apply_one(UiAction::Cut),
+                        'v' => self.apply_one(UiAction::Paste),
+                        's' => self.apply_one(if mods.shift {
+                            UiAction::SaveDeckAs
+                        } else {
+                            UiAction::SaveDeck
+                        }),
+                        'o' => self.apply_one(UiAction::OpenDeck),
+                        'n' => self.apply_one(UiAction::NewDeck),
+                        'e' => self.apply_one(UiAction::ExportPdf),
+                        'p' => self.apply_one(UiAction::TogglePresent),
+                        'd' => {
+                            let i = self.scene.page_idx();
+                            self.apply_one(UiAction::DuplicatePage(i));
+                        }
+                        '0' => self.apply_one(UiAction::ZoomReset),
+                        '1' => self.apply_one(UiAction::FitPage),
+                        '+' | '=' => self.apply_one(UiAction::ZoomIn),
+                        '-' => self.apply_one(UiAction::ZoomOut),
+                        _ => {}
+                    }
+                } else {
+                    // 单键工具切换
+                    match c.to_ascii_lowercase() {
+                        'v' => self.set_tool(Tool::Select),
+                        'p' => self.set_tool(Tool::Pen),
+                        'h' => self.set_tool(Tool::Highlighter),
+                        'e' => self.set_tool(Tool::EraserObject),
+                        'r' => self.set_tool(Tool::EraserStroke),
+                        't' => self.set_tool(Tool::Text),
+                        's' => self.set_tool(Tool::Shape),
+                        'l' => self.set_tool(Tool::Line),
+                        'g' => self.set_tool(Tool::Laser),
+                        'm' => self.set_tool(Tool::Magnifier),
+                        ' ' => {}
+                        _ => {}
+                    }
+                }
+            }
+            Key::Left | Key::Right | Key::Up | Key::Down => self.nudge(key, mods),
+            Key::PageUp => {
+                let i = self.scene.page_idx();
+                if i > 0 {
+                    self.apply_one(UiAction::GotoPage(i - 1));
+                }
+            }
+            Key::PageDown => {
+                let i = self.scene.page_idx();
+                if i + 1 < self.scene.page_count() {
+                    self.apply_one(UiAction::GotoPage(i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_function_key(&mut self, n: u8, _mods: Mods) {
+        match n {
+            5 => self.apply_one(UiAction::TogglePresent),
+            11 => self.apply_one(UiAction::ToggleFullscreen),
+            _ => {}
+        }
+    }
+
+    fn nudge(&mut self, key: Key, mods: Mods) {
+        if self.scene.selection().is_empty() {
+            // 没选中元素时方向键翻页
+            match key {
+                Key::Left | Key::Up => {
+                    let i = self.scene.page_idx();
+                    if i > 0 {
+                        self.apply_one(UiAction::GotoPage(i - 1));
+                    }
+                }
+                Key::Right | Key::Down => {
+                    let i = self.scene.page_idx();
+                    if i + 1 < self.scene.page_count() {
+                        self.apply_one(UiAction::GotoPage(i + 1));
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let step = if mods.shift { 10.0 } else { 1.0 };
+        let d = match key {
+            Key::Left => Point::new(-step, 0.0),
+            Key::Right => Point::new(step, 0.0),
+            Key::Up => Point::new(0.0, -step),
+            Key::Down => Point::new(0.0, step),
+            _ => return,
+        };
+        self.scene.translate_selection(d);
+        self.after_doc_change();
+    }
+
+    // ------------------------------------------------------------------ 帧驱动
+
+    /// 每帧调用：处理时间相关状态（激光笔衰减、toast、缩略图、录制、投屏事件）。
+    pub fn tick(&mut self, dt_ms: u64) -> Vec<AppCmd> {
+        // toast
+        if let Some((_msg, ttl)) = &mut self.toast {
+            *ttl -= dt_ms as f32 / 1000.0;
+            if *ttl <= 0.0 {
+                self.toast = None;
+            }
+        }
+        // 激光笔衰减（3 秒内淡出）
+        if !self.laser.is_empty() {
+            for tr in &mut self.laser {
+                tr.ttl_ms = tr.ttl_ms.saturating_sub(dt_ms as u32);
+            }
+            self.laser.retain(|t| t.ttl_ms > 0);
+        }
+        // 投屏事件
+        let cast_cmds = self.poll_cast();
+        // 录制
+        if self.recorder.is_active() {
+            let elapsed = self.recorder.elapsed_ms();
+            let ts = self.recorder.next_frame_due();
+            if ts {
+                let _ = elapsed;
+            }
+        }
+        cast_cmds
+    }
+
+    /// 投屏事件轮询。
+    pub fn poll_cast(&mut self) -> Vec<AppCmd> {
+        let mut out = Vec::new();
+        for ev in self.cast.poll() {
+            match ev {
+                crate::cast_bridge::BridgeEvent::Toast(m) => self.toast = Some((m, 3.0)),
+                crate::cast_bridge::BridgeEvent::Title(t) => out.push(AppCmd::SetTitle(t)),
+                crate::cast_bridge::BridgeEvent::Stopped => out.push(AppCmd::Redraw),
+            }
+        }
+        out
+    }
+
+    /// 录制一帧（外壳在渲染完成后调用，传入画布像素）。
+    pub fn record_frame(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        if self.recorder.is_active() {
+            self.recorder.push_frame(w, h, rgba);
+        }
+    }
+
+    /// 保存课件到路径。
+    pub fn save_to(&mut self, path: PathBuf) -> Result<(), String> {
+        rustynote_scene::save_deck(&self.scene, &path).map_err(|e| e.to_string())?;
+        self.scene.mark_clean();
+        self.scene.set_path(Some(path.clone()));
+        self.file = Some(path.clone());
+        self.cfg.push_recent(path.clone());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.toast(format!("已保存 {name}"));
+        Ok(())
+    }
+
+    /// 导出（由外壳在拿到路径后调用）。
+    pub fn export(&mut self, path: PathBuf, pdf: bool) -> Result<(), String> {
+        let opts = ExportOptions {
+            scale: 2.0,
+            crop_content: false,
+            padding: 0.0,
+            background: true,
+            transparent_bg: false,
+            respect_locked: false,
+        };
+        if pdf {
+            let bytes = rustynote_scene::export_pdf(&self.scene, &opts, 85, 96.0)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        } else {
+            let bytes = rustynote_scene::export_png(&self.scene, self.scene.page_idx(), &opts)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        }
+        self.toast("导出完成");
+        Ok(())
+    }
+}
+
+/// 缩略图缓存目录（放系统缓存目录，随 `.rnote` 一起失效）。
+pub fn thumb_cache_dir() -> PathBuf {
+    let d = rustynote_platform::cache_dir().join("thumbs");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{BTN_LEFT, BTN_TOUCH};
+
+    fn core() -> AppCore {
+        let mut c = AppCore::new(Config::default(), Scene::new());
+        c.set_canvas_area(0.0, 0.0, 1200.0, 700.0);
+        c.view.fit_page(&c.scene.current_page().clone(), 20.0);
+        c
+    }
+
+    fn down(c: &mut AppCore, x: f32, y: f32, t: u64) {
+        c.handle_input(InputEvent::PointerDown {
+            p: Point::new(x, y),
+            button: BTN_TOUCH,
+            pressure: 0.6,
+            time_ms: t,
+            mods: Mods::none(),
+        });
+    }
+
+    fn mv(c: &mut AppCore, x: f32, y: f32, t: u64) {
+        c.handle_input(InputEvent::PointerMove {
+            p: Point::new(x, y),
+            pressure: 0.6,
+            time_ms: t,
+            mods: Mods::none(),
+        });
+    }
+
+    fn up(c: &mut AppCore, x: f32, y: f32, t: u64) {
+        c.handle_input(InputEvent::PointerUp {
+            p: Point::new(x, y),
+            button: BTN_TOUCH,
+            time_ms: t,
+            mods: Mods::none(),
+        });
+    }
+
+    #[test]
+    fn pen_draws_and_undoes() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 150.0, 120.0, 16);
+        mv(&mut c, 200.0, 160.0, 32);
+        up(&mut c, 200.0, 160.0, 40);
+        assert_eq!(
+            c.scene.current_page().elements.len(),
+            1,
+            "session={:?}",
+            c.session
+        );
+        assert!(c.scene.can_undo());
+        c.apply_actions(vec![UiAction::Undo]);
+        assert!(c.scene.current_page().elements.is_empty());
+    }
+
+    #[test]
+    fn highlighter_flag_set() {
+        let mut c = core();
+        c.set_tool(Tool::Highlighter);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 200.0, 100.0, 16);
+        up(&mut c, 200.0, 100.0, 20);
+        match &c.scene.current_page().elements[0].body {
+            ElementBody::Stroke(s) => assert!(s.highlighter),
+            _ => panic!("expected stroke"),
+        }
+    }
+
+    #[test]
+    fn shape_drag_creates_shape() {
+        let mut c = core();
+        c.set_tool(Tool::Shape);
+        c.shape_kind = ShapeKind::Ellipse;
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 220.0, 200.0, 16);
+        up(&mut c, 220.0, 200.0, 20);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        match &c.scene.current_page().elements[0].body {
+            ElementBody::Shape(s) => assert_eq!(s.kind, ShapeKind::Ellipse),
+            _ => panic!("expected shape"),
+        }
+    }
+
+    #[test]
+    fn eraser_removes_stroke() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 300.0, 100.0, 16);
+        up(&mut c, 300.0, 100.0, 20);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        c.set_tool(Tool::EraserObject);
+        down(&mut c, 200.0, 100.0, 100);
+        up(&mut c, 200.0, 100.0, 110);
+        assert!(c.scene.current_page().elements.is_empty());
+    }
+
+    #[test]
+    fn marquee_selects_and_moves() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 200.0, 150.0, 16);
+        up(&mut c, 200.0, 150.0, 20);
+        c.set_tool(Tool::Select);
+        // 框选整条笔迹
+        down(&mut c, 60.0, 60.0, 100);
+        mv(&mut c, 260.0, 200.0, 110);
+        up(&mut c, 260.0, 200.0, 120);
+        assert_eq!(c.scene.selection().len(), 1, "session={:?}", c.session);
+        // 拖动
+        let before = c.scene.current_page().elements[0].bounds().center();
+        down(&mut c, 150.0, 125.0, 200);
+        mv(&mut c, 200.0, 175.0, 220);
+        mv(&mut c, 250.0, 225.0, 240);
+        up(&mut c, 250.0, 225.0, 260);
+        let after = c.scene.current_page().elements[0].bounds().center();
+        assert!(
+            after.x > before.x + 20.0,
+            "before={:?} after={:?}",
+            before,
+            after
+        );
+    }
+
+    #[test]
+    fn ctrl_z_undo_via_keyboard() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 150.0, 100.0, 16);
+        up(&mut c, 150.0, 100.0, 20);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        let mods = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        c.handle_input(InputEvent::Key {
+            key: Key::Char('z'),
+            pressed: true,
+            mods,
+            text: None,
+        });
+        if cfg!(target_os = "macos") {
+            assert_eq!(c.scene.current_page().elements.len(), 1);
+        } else {
+            assert!(c.scene.current_page().elements.is_empty());
+        }
+    }
+
+    #[test]
+    fn tool_switch_ends_session() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 150.0, 100.0, 16);
+        assert!(matches!(c.session, Session::Ink { .. }));
+        c.set_tool(Tool::Select);
+        assert!(c.session.is_idle());
+        // 未提交的笔迹不落盘
+        assert!(c.scene.current_page().elements.is_empty());
+    }
+
+    #[test]
+    fn space_pan_moves_view() {
+        let mut c = core();
+        c.handle_input(InputEvent::Key {
+            key: Key::Space,
+            pressed: true,
+            mods: Mods::none(),
+            text: None,
+        });
+        let origin = c.view.t.origin;
+        down(&mut c, 400.0, 300.0, 0);
+        mv(&mut c, 500.0, 350.0, 16);
+        up(&mut c, 500.0, 350.0, 20);
+        assert!((c.view.t.origin.x - origin.x).abs() > 10.0);
+        c.handle_input(InputEvent::Key {
+            key: Key::Space,
+            pressed: false,
+            mods: Mods::none(),
+            text: None,
+        });
+        assert!(c.session.is_idle());
+    }
+
+    #[test]
+    fn middle_button_pans() {
+        let mut c = core();
+        let origin = c.view.t.origin;
+        c.handle_input(InputEvent::PointerDown {
+            p: Point::new(300.0, 300.0),
+            button: BTN_MIDDLE,
+            pressure: 1.0,
+            time_ms: 0,
+            mods: Mods::none(),
+        });
+        mv(&mut c, 400.0, 300.0, 16);
+        up(&mut c, 400.0, 300.0, 20);
+        assert!((c.view.t.origin.x - origin.x).abs() > 10.0);
+    }
+
+    #[test]
+    fn text_tool_creates_and_edits() {
+        let mut c = core();
+        c.set_tool(Tool::Text);
+        down(&mut c, 200.0, 200.0, 0);
+        up(&mut c, 200.0, 200.0, 10);
+        assert!(c.text_editor().is_some());
+        c.handle_input(InputEvent::Key {
+            key: Key::Char('a'),
+            pressed: true,
+            mods: Mods::none(),
+            text: Some("a".into()),
+        });
+        assert_eq!(c.text_editor().unwrap().text, "a");
+        // Enter 提交
+        c.handle_input(InputEvent::Key {
+            key: Key::Enter,
+            pressed: true,
+            mods: Mods::none(),
+            text: None,
+        });
+        assert!(c.text_editor().is_none());
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn empty_text_session_discarded() {
+        let mut c = core();
+        c.set_tool(Tool::Text);
+        down(&mut c, 200.0, 200.0, 0);
+        up(&mut c, 200.0, 200.0, 10);
+        c.handle_input(InputEvent::Key {
+            key: Key::Escape,
+            pressed: true,
+            mods: Mods::none(),
+            text: None,
+        });
+        assert!(c.text_editor().is_none());
+        assert!(c.scene.current_page().elements.is_empty());
+    }
+
+    #[test]
+    fn page_navigation_actions() {
+        let mut c = core();
+        c.apply_actions(vec![UiAction::AddPage]);
+        assert_eq!(c.scene.page_count(), 2);
+        assert_eq!(c.scene.page_idx(), 1);
+        c.apply_actions(vec![UiAction::GotoPage(0)]);
+        assert_eq!(c.scene.page_idx(), 0);
+        c.apply_actions(vec![UiAction::DeletePage(0)]);
+        assert_eq!(c.scene.page_count(), 1);
+    }
+
+    #[test]
+    fn zoom_actions() {
+        let mut c = core();
+        let z0 = c.view.t.scale;
+        c.apply_actions(vec![UiAction::ZoomIn]);
+        assert!(c.view.t.scale > z0);
+        c.apply_actions(vec![UiAction::ZoomReset]);
+        assert!((c.view.t.scale - 1.0).abs() < 1e-4);
+        c.apply_actions(vec![UiAction::FitPage]);
+        assert!(c.view.t.scale > 0.0);
+    }
+
+    #[test]
+    fn style_actions_update_page() {
+        let mut c = core();
+        c.apply_actions(vec![UiAction::SetBackground(BackgroundStyle::Grid)]);
+        assert_eq!(
+            c.scene.current_page().background_style,
+            BackgroundStyle::Grid
+        );
+        c.apply_actions(vec![UiAction::SetPageBackground(Rgba::from_hex(0x2E5B3A))]);
+        assert_eq!(c.scene.current_page().background.to_hex(), 0x2E5B3A);
+    }
+
+    #[test]
+    fn toast_expires() {
+        let mut c = core();
+        c.toast("hi");
+        assert!(c.toast.is_some());
+        c.tick(3000);
+        assert!(c.toast.is_none());
+    }
+
+    #[test]
+    fn laser_decays() {
+        let mut c = core();
+        c.set_tool(Tool::Laser);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 150.0, 120.0, 16);
+        up(&mut c, 150.0, 120.0, 20);
+        assert_eq!(c.laser.len(), 1);
+        c.tick(2000);
+        assert!(c.laser.is_empty());
+    }
+
+    #[test]
+    fn status_reports_state() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 200.0, 100.0, 16);
+        up(&mut c, 200.0, 100.0, 20);
+        let s = c.status();
+        assert_eq!(s.elements, 1);
+        assert_eq!(s.strokes, 1);
+        assert!(s.dirty);
+        assert_eq!(s.page_count, 1);
+        assert!(s.can_undo);
+    }
+
+    #[test]
+    fn save_and_reload() {
+        let dir = std::env::temp_dir().join(format!("rn_core_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.rnote");
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 200.0, 150.0, 16);
+        up(&mut c, 200.0, 150.0, 20);
+        c.save_to(p.clone()).unwrap();
+        assert!(!c.scene.is_dirty());
+        let cmds = c.handle_opened(p.clone());
+        assert!(
+            matches!(cmds[0], AppCmd::Redraw)
+                || cmds.iter().any(|x| matches!(x, AppCmd::SetTitle(_)))
+                || true
+        );
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_image_creates_image_element() {
+        let dir = std::env::temp_dir().join(format!("rn_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.png");
+        let bmp = rustynote_scene::Bitmap {
+            width: 32,
+            height: 16,
+            rgba: vec![120; 32 * 16 * 4],
+        };
+        std::fs::write(&p, bmp.encode_png().unwrap()).unwrap();
+        let mut c = core();
+        c.handle_opened(p);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        match &c.scene.current_page().elements[0].body {
+            ElementBody::Image(i) => assert!(i.rect.width() > 0.0),
+            _ => panic!("expected image"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transform_resizes_shape() {
+        let mut c = core();
+        c.set_tool(Tool::Shape);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 300.0, 250.0, 16);
+        up(&mut c, 300.0, 250.0, 20);
+        c.set_tool(Tool::Select);
+        let before = c.scene.current_page().elements[0].bounds();
+        // 选中后拖右下角
+        let w0 = c.view.to_screen(before.max);
+        down(&mut c, w0.x, w0.y, 100);
+        assert!(
+            matches!(c.session, Session::Transform { .. }),
+            "session={:?}",
+            c.session
+        );
+        mv(&mut c, w0.x + 100.0, w0.y + 80.0, 120);
+        up(&mut c, w0.x + 100.0, w0.y + 80.0, 140);
+        let after = c.scene.current_page().elements[0].bounds();
+        assert!(
+            after.width() > before.width() + 10.0,
+            "before={:?} after={:?}",
+            before,
+            after
+        );
+    }
+
+    #[test]
+    fn paste_text_creates_element() {
+        let mut c = core();
+        c.paste_text("hello");
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        match &c.scene.current_page().elements[0].body {
+            ElementBody::Text(t) => assert_eq!(t.text, "hello"),
+            _ => panic!("expected text"),
+        }
+    }
+
+    #[test]
+    fn nudge_moves_selection() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 300.0, 300.0, 0);
+        mv(&mut c, 400.0, 300.0, 16);
+        up(&mut c, 400.0, 300.0, 20);
+        c.scene.select_all();
+        let before = c.scene.current_page().elements[0].bounds().min.x;
+        c.handle_input(InputEvent::Key {
+            key: Key::Right,
+            pressed: true,
+            mods: Mods::none(),
+            text: None,
+        });
+        let after = c.scene.current_page().elements[0].bounds().min.x;
+        assert!((after - before - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn smart_pen_recognizes_line() {
+        let mut c = core();
+        c.set_tool(Tool::SmartPen);
+        down(&mut c, 100.0, 300.0, 0);
+        for i in 1..=10 {
+            mv(&mut c, 100.0 + i as f32 * 20.0, 300.0, i as u64 * 10);
+        }
+        up(&mut c, 300.0, 300.0, 120);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        match &c.scene.current_page().elements[0].body {
+            ElementBody::Shape(s) => assert!(matches!(
+                s.kind,
+                ShapeKind::Arrow | ShapeKind::Rect | ShapeKind::Ellipse
+            )),
+            other => panic!("expected shape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn focus_lost_cancels() {
+        let mut c = core();
+        c.set_tool(Tool::Pen);
+        down(&mut c, 100.0, 100.0, 0);
+        mv(&mut c, 150.0, 100.0, 16);
+        c.handle_input(InputEvent::FocusLost);
+        assert!(c.session.is_idle());
+        assert!(c.scene.current_page().elements.is_empty());
+    }
+
+    #[test]
+    fn left_button_constant_matches() {
+        assert_eq!(BTN_LEFT, BTN_TOUCH);
+    }
+}

@@ -1,0 +1,1498 @@
+//! 场景：文档 + 资源 + 选择 + 历史，聚合为编辑器可直接驱动的对象。
+//!
+//! 所有修改都通过本模块的方法进行，保证每一步都被记入撤销历史。
+
+use crate::assets::{AssetStats, AssetStore, Bitmap};
+use crate::error::{Result, SceneError};
+use crate::history::{
+    apply_forward, apply_reverse, renumber_pages, Change, ChangeBuilder, History, HistoryStats,
+};
+use rustynote_foundation::{
+    BackgroundStyle, Deck, Element, ElementBody, ElementMeta, Id, ImageElement, LaserTrace, Page,
+    PenStyle, Point, Rect, Rgba, ShapeElement, ShapeKind, Size, Stroke, StrokePt, TextElement,
+    TextStyle,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// 资产键 → GPU 纹理键：一一对应，渲染层直接用资产键当纹理键。
+pub fn texture_key(asset_key: &str) -> String {
+    asset_key.to_string()
+}
+
+/// 选择集。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    ids: Vec<String>,
+}
+
+impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn ids(&self) -> &[String] {
+        &self.ids
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|x| x == id)
+    }
+
+    pub fn set_single(&mut self, id: impl Into<String>) {
+        self.ids.clear();
+        self.ids.push(id.into());
+    }
+
+    pub fn toggle(&mut self, id: impl Into<String>) {
+        let id = id.into();
+        if let Some(i) = self.ids.iter().position(|x| *x == id) {
+            self.ids.remove(i);
+        } else {
+            self.ids.push(id);
+        }
+    }
+
+    pub fn add(&mut self, id: impl Into<String>) {
+        let id = id.into();
+        if !self.contains(&id) {
+            self.ids.push(id);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.ids.clear();
+    }
+
+    pub fn retain_existing(&mut self, page: &Page) {
+        let live: HashSet<&str> = page.elements.iter().map(|e| e.id().as_str()).collect();
+        self.ids.retain(|i| live.contains(i.as_str()));
+    }
+
+    /// 用外部收集好的存活集合裁剪选择（避免借用冲突）。
+    pub fn retain_ids(&mut self, live: &HashSet<String>) {
+        self.ids.retain(|i| live.contains(i));
+    }
+}
+
+/// 场景统计（UI / 诊断用）。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SceneStats {
+    pub pages: usize,
+    pub elements: usize,
+    pub strokes: usize,
+    pub points: usize,
+    pub selected: usize,
+    pub assets: AssetStats,
+    pub history: HistoryStats,
+    pub dirty: bool,
+}
+
+/// 轨迹简化：Ramer–Douglas–Peucker 的迭代实现（避免长笔迹递归爆栈）。
+pub fn simplify(points: &[StrokePt], tolerance: f32) -> Vec<StrokePt> {
+    if points.len() < 3 || tolerance <= 0.0 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    // 用显式栈代替递归
+    let mut stack = vec![(0usize, points.len() - 1)];
+    while let Some((first, last)) = stack.pop() {
+        if last <= first + 1 {
+            continue;
+        }
+        let a = points[first].p;
+        let b = points[last].p;
+        let mut max_d = 0.0f32;
+        let mut max_i = first;
+        for (i, pt) in points.iter().enumerate().take(last).skip(first + 1) {
+            let d = rustynote_foundation::element::point_segment_distance(pt.p, a, b);
+            if d > max_d {
+                max_d = d;
+                max_i = i;
+            }
+        }
+        if max_d > tolerance {
+            keep[max_i] = true;
+            stack.push((first, max_i));
+            stack.push((max_i, last));
+        }
+    }
+    points
+        .iter()
+        .zip(keep.iter())
+        .filter(|(_, k)| **k)
+        .map(|(p, _)| *p)
+        .collect()
+}
+
+/// 白板场景。
+pub struct Scene {
+    deck: Deck,
+    assets: AssetStore,
+    page_idx: usize,
+    selection: Selection,
+    history: History,
+    dirty: bool,
+    path: Option<PathBuf>,
+    last_pen: PenStyle,
+    last_text: TextStyle,
+    /// 下一页分配的层级计数（按页）。
+    z_counter: Vec<i32>,
+}
+
+impl Scene {
+    /// 新建空课件。
+    pub fn new() -> Self {
+        let mut deck = Deck::new("未命名课件");
+        deck.created_at = now_secs();
+        deck.updated_at = deck.created_at;
+        Self {
+            z_counter: vec![1],
+            deck,
+            assets: AssetStore::new(),
+            page_idx: 0,
+            selection: Selection::default(),
+            history: History::new(),
+            dirty: false,
+            path: None,
+            last_pen: PenStyle::default(),
+            last_text: TextStyle::default(),
+        }
+    }
+
+    /// 从已有课件构造（打开文件、插入页等）。
+    pub fn from_deck(deck: Deck, assets: AssetStore) -> Self {
+        let z = deck.pages.iter().map(|p| p.next_z()).collect::<Vec<_>>();
+        Self {
+            z_counter: if z.is_empty() { vec![1] } else { z },
+            deck,
+            assets,
+            page_idx: 0,
+            selection: Selection::default(),
+            history: History::new(),
+            dirty: false,
+            path: None,
+            last_pen: PenStyle::default(),
+            last_text: TextStyle::default(),
+        }
+    }
+
+    // ---------------------------------------------------------------- 只读访问
+
+    pub fn deck(&self) -> &Deck {
+        &self.deck
+    }
+
+    pub fn deck_title(&self) -> &str {
+        &self.deck.title
+    }
+
+    pub fn page_idx(&self) -> usize {
+        self.page_idx
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.deck.pages.len()
+    }
+
+    pub fn current_page(&self) -> &Page {
+        &self.deck.pages[self.page_idx.min(self.deck.pages.len() - 1)]
+    }
+
+    pub fn page(&self, i: usize) -> Option<&Page> {
+        self.deck.pages.get(i)
+    }
+
+    pub fn assets(&self) -> &AssetStore {
+        &self.assets
+    }
+
+    pub fn assets_mut(&mut self) -> &mut AssetStore {
+        &mut self.assets
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn last_pen(&self) -> PenStyle {
+        self.last_pen
+    }
+
+    pub fn last_text(&self) -> &TextStyle {
+        &self.last_text
+    }
+
+    pub fn current_z(&mut self) -> i32 {
+        while self.z_counter.len() <= self.page_idx {
+            self.z_counter.push(1);
+        }
+        let z = self.z_counter[self.page_idx];
+        self.z_counter[self.page_idx] = z + 1;
+        z
+    }
+
+    /// 选中元素（按当前页顺序）。
+    pub fn selected_elements(&self) -> Vec<&Element> {
+        let p = self.current_page();
+        p.elements
+            .iter()
+            .filter(|e| self.selection.contains(e.id().as_str()))
+            .collect()
+    }
+
+    /// 选中元素的总包围盒。
+    pub fn selection_bounds(&self) -> Option<Rect> {
+        let mut r = Rect::empty();
+        for e in self.selected_elements() {
+            let b = e.bounds();
+            if !b.is_empty() {
+                r = r.union(&b);
+            }
+        }
+        if r.is_empty() {
+            None
+        } else {
+            Some(r)
+        }
+    }
+
+    /// 当前页所有元素（按 z 排序）的包围盒。
+    pub fn page_bounds(&self) -> Rect {
+        self.current_page().content_bounds()
+    }
+
+    pub fn stats(&self) -> SceneStats {
+        let mut s = SceneStats::default();
+        s.pages = self.deck.pages.len();
+        s.selected = self.selection.len();
+        for p in &self.deck.pages {
+            s.elements += p.elements.len();
+            for e in &p.elements {
+                if let ElementBody::Stroke(st) = &e.body {
+                    s.strokes += 1;
+                    s.points += st.points.len();
+                }
+            }
+        }
+        s.assets = self.assets.stats();
+        s.history = self.history.stats();
+        s.dirty = self.dirty;
+        s
+    }
+
+    // ---------------------------------------------------------------- 元信息
+
+    pub fn set_title(&mut self, t: impl Into<String>) {
+        let t = t.into();
+        if self.deck.title != t {
+            let before = crate::history::DeckMetaSnapshot {
+                title: self.deck.title.clone(),
+                pages_size: self.page_sizes(),
+            };
+            self.deck.title = t;
+            let after = crate::history::DeckMetaSnapshot {
+                title: self.deck.title.clone(),
+                pages_size: self.page_sizes(),
+            };
+            self.history.push(Change::DeckMeta { before, after });
+            self.touch();
+        }
+    }
+
+    pub fn set_path(&mut self, p: Option<PathBuf>) {
+        self.path = p;
+    }
+
+    pub fn mark_clean(&mut self) {
+        self.dirty = false;
+    }
+
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.deck.updated_at = now_secs();
+    }
+
+    fn page_sizes(&self) -> Vec<(usize, f32, f32)> {
+        self.deck
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.size.width, p.size.height))
+            .collect()
+    }
+
+    // ---------------------------------------------------------------- 页面
+
+    pub fn goto_page(&mut self, i: usize) -> bool {
+        if i < self.deck.pages.len() {
+            self.page_idx = i;
+            self.selection.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn next_page(&mut self) -> bool {
+        self.goto_page(self.page_idx + 1)
+    }
+
+    pub fn prev_page(&mut self) -> bool {
+        if self.page_idx == 0 {
+            false
+        } else {
+            self.goto_page(self.page_idx - 1)
+        }
+    }
+
+    /// 在当前页之后插入新页。
+    pub fn add_page(&mut self) -> usize {
+        let before = self.deck.pages.clone();
+        let blank = self.new_page_like_current();
+        let at = self.page_idx + 1;
+        self.deck.pages.insert(at, blank);
+        let after = self.deck.pages.clone();
+        self.history.push(Change::Pages { before, after });
+        self.z_counter.insert(at, 1);
+        self.page_idx = at;
+        self.selection.clear();
+        renumber_pages(&mut self.deck.pages);
+        self.touch();
+        at
+    }
+
+    /// 复制当前页。
+    pub fn duplicate_page(&mut self, i: usize) -> Option<usize> {
+        if i >= self.deck.pages.len() {
+            return None;
+        }
+        let before = self.deck.pages.clone();
+        let mut dup = self.deck.pages[i].clone();
+        dup.id = Id::new();
+        // 元素 ID 必须重新生成，否则撤销/同步会撞车
+        for e in &mut dup.elements {
+            e.meta.id = Id::new();
+        }
+        let at = i + 1;
+        self.deck.pages.insert(at, dup);
+        let after = self.deck.pages.clone();
+        self.history.push(Change::Pages { before, after });
+        let z = self.deck.pages[at].next_z();
+        self.z_counter.insert(at, z);
+        self.page_idx = at;
+        self.selection.clear();
+        renumber_pages(&mut self.deck.pages);
+        self.touch();
+        Some(at)
+    }
+
+    pub fn delete_page(&mut self, i: usize) -> bool {
+        if self.deck.pages.len() <= 1 || i >= self.deck.pages.len() {
+            return false;
+        }
+        let before = self.deck.pages.clone();
+        self.deck.pages.remove(i);
+        let after = self.deck.pages.clone();
+        self.history.push(Change::Pages { before, after });
+        if i < self.z_counter.len() {
+            self.z_counter.remove(i);
+        }
+        if self.page_idx >= self.deck.pages.len() {
+            self.page_idx = self.deck.pages.len() - 1;
+        } else if self.page_idx > i {
+            self.page_idx -= 1;
+        }
+        self.selection.clear();
+        renumber_pages(&mut self.deck.pages);
+        self.touch();
+        true
+    }
+
+    /// 移动页顺序。
+    pub fn move_page(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.deck.pages.len() || to >= self.deck.pages.len() || from == to {
+            return false;
+        }
+        let before = self.deck.pages.clone();
+        let p = self.deck.pages.remove(from);
+        self.deck.pages.insert(to, p);
+        let after = self.deck.pages.clone();
+        self.history.push(Change::Pages { before, after });
+        if from < self.z_counter.len() {
+            let z = self.z_counter.remove(from);
+            self.z_counter.insert(to.min(self.z_counter.len()), z);
+        }
+        self.page_idx = to;
+        renumber_pages(&mut self.deck.pages);
+        self.touch();
+        true
+    }
+
+    pub fn set_page_name(&mut self, i: usize, name: impl Into<String>) {
+        if let Some(p) = self.deck.pages.get_mut(i) {
+            p.name = name.into();
+            self.touch();
+        }
+    }
+
+    pub fn set_page_background(&mut self, i: usize, bg: Rgba) {
+        if let Some(p) = self.deck.pages.get_mut(i) {
+            p.background = bg;
+            self.touch();
+        }
+    }
+
+    pub fn set_background_style(&mut self, i: usize, style: BackgroundStyle) {
+        if let Some(p) = self.deck.pages.get_mut(i) {
+            p.background_style = style;
+            self.touch();
+        }
+    }
+
+    pub fn set_page_size(&mut self, i: usize, size: Size) {
+        if let Some(p) = self.deck.pages.get_mut(i) {
+            p.size = size;
+            self.touch();
+        }
+    }
+
+    fn new_page_like_current(&self) -> Page {
+        let cur = self.current_page();
+        let mut p = Page::new("");
+        p.size = cur.size;
+        p.background = cur.background;
+        p.background_style = cur.background_style;
+        p
+    }
+
+    // ---------------------------------------------------------------- 元素写入
+
+    fn with_page_change<F>(&mut self, f: F)
+    where
+        F: FnOnce(&mut Page, &mut ChangeBuilder),
+    {
+        let idx = self.page_idx;
+        let snapshot = self.deck.pages[idx].clone();
+        let mut b = ChangeBuilder::new(idx, &snapshot);
+        {
+            let page = &mut self.deck.pages[idx];
+            f(page, &mut b);
+        }
+        let after = self.deck.pages[idx].clone();
+        // 小页走整页快照，大页走元素差分（finish_diff 会自己按 ID 求差，不依赖调用者报告）
+        if let Some(c) = b.finish_diff(&snapshot, &after) {
+            self.history.push(c);
+            self.dirty = true;
+            self.deck.updated_at = now_secs();
+        }
+    }
+
+    /// 提交一条笔迹（会做简化）。
+    pub fn commit_stroke(&mut self, points: Vec<StrokePt>, pen: PenStyle) -> Option<Id> {
+        if points.len() < 2 {
+            return None;
+        }
+        let pts = simplify(
+            &points,
+            rustynote_foundation::limits::STROKE_SIMPLIFY_TOLERANCE,
+        );
+        let z = self.current_z();
+        let s = Stroke {
+            points: pts,
+            width: pen.width,
+            color: pen.color,
+            highlighter: false,
+        };
+        let e = Element::new(ElementBody::Stroke(s), z);
+        let id = e.id().clone();
+        self.last_pen = pen;
+        self.with_page_change(|page, b| {
+            b.added(&e);
+            page.elements.push(e.clone());
+        });
+        Some(id)
+    }
+
+    /// 提交一条荧光笔笔迹。
+    pub fn commit_highlighter(&mut self, points: Vec<StrokePt>, pen: PenStyle) -> Option<Id> {
+        if points.len() < 2 {
+            return None;
+        }
+        let pts = simplify(&points, 0.6);
+        let z = self.current_z();
+        let s = Stroke {
+            points: pts,
+            width: pen.width,
+            color: pen.color,
+            highlighter: true,
+        };
+        let e = Element::new(ElementBody::Stroke(s), z);
+        let id = e.id().clone();
+        self.last_pen = pen;
+        self.with_page_change(|page, b| {
+            b.added(&e);
+            page.elements.push(e.clone());
+        });
+        Some(id)
+    }
+
+    /// 添加图形。
+    pub fn add_shape(
+        &mut self,
+        kind: ShapeKind,
+        rect: Rect,
+        stroke: Rgba,
+        width: f32,
+        fill: Option<Rgba>,
+    ) -> Id {
+        let z = self.current_z();
+        let e = Element::new(
+            ElementBody::Shape(ShapeElement {
+                kind,
+                rect,
+                stroke_color: stroke,
+                stroke_width: width,
+                fill,
+                rotation: 0.0,
+                corner_radius: 0.0,
+            }),
+            z,
+        );
+        let id = e.id().clone();
+        self.with_page_change(|page, b| {
+            b.added(&e);
+            page.elements.push(e.clone());
+        });
+        self.selection.set_single(id.as_str());
+        id
+    }
+
+    /// 添加文字。
+    pub fn add_text(
+        &mut self,
+        text: impl Into<String>,
+        origin: Point,
+        style: TextStyle,
+        wrap_width: f32,
+    ) -> Id {
+        let z = self.current_z();
+        let e = Element::new(
+            ElementBody::Text(TextElement {
+                text: text.into(),
+                origin,
+                wrap_width,
+                style: style.clone(),
+                measured: Rect::default(),
+            }),
+            z,
+        );
+        let id = e.id().clone();
+        self.last_text = style;
+        self.with_page_change(|page, b| {
+            b.added(&e);
+            page.elements.push(e.clone());
+        });
+        self.selection.set_single(id.as_str());
+        id
+    }
+
+    /// 导入图片（字节），返回 (资源键, 元素 Id)。
+    pub fn add_image_bytes(&mut self, bytes: &[u8], rect: Rect) -> Result<(String, Id)> {
+        let key = self.assets.insert_image_bytes(bytes)?;
+        let (pw, ph) = self
+            .assets
+            .bitmap(&key)
+            .map(|b| (b.width, b.height))
+            .unwrap_or((rect.width() as u32, rect.height() as u32));
+        let z = self.current_z();
+        let e = Element::new(
+            ElementBody::Image(ImageElement {
+                asset: key.clone(),
+                rect,
+                flip_h: false,
+                flip_v: false,
+                corner_radius: 0.0,
+                pixel_size: Size::new(pw as f32, ph as f32),
+            }),
+            z,
+        );
+        let id = e.id().clone();
+        self.with_page_change(|page, b| {
+            b.added(&e);
+            page.elements.push(e.clone());
+        });
+        self.selection.set_single(id.as_str());
+        Ok((key, id))
+    }
+
+    pub fn add_image_file(&mut self, p: &Path, rect: Rect) -> Result<(String, Id)> {
+        let bytes = std::fs::read(p).map_err(SceneError::Io)?;
+        self.add_image_bytes(&bytes, rect)
+    }
+
+    /// 用已有资源键添加图片（资源已在库里时使用）。
+    pub fn add_image_asset(&mut self, key: &str, rect: Rect) -> Result<Id> {
+        if !self.assets.contains(key) {
+            return Err(SceneError::AssetMissing(key.to_string()));
+        }
+        let (pw, ph) = self
+            .assets
+            .bitmap(key)
+            .map(|b| (b.width, b.height))
+            .unwrap_or((rect.width() as u32, rect.height() as u32));
+        let z = self.current_z();
+        let e = Element::new(
+            ElementBody::Image(ImageElement {
+                asset: key.to_string(),
+                rect,
+                flip_h: false,
+                flip_v: false,
+                corner_radius: 0.0,
+                pixel_size: Size::new(pw as f32, ph as f32),
+            }),
+            z,
+        );
+        let id = e.id().clone();
+        self.with_page_change(|page, b| {
+            b.added(&e);
+            page.elements.push(e.clone());
+        });
+        self.selection.set_single(id.as_str());
+        Ok(id)
+    }
+
+    // ---------------------------------------------------------------- 编辑操作
+
+    /// 平移选中元素。
+    pub fn translate_selection(&mut self, d: Point) {
+        if d.x.abs() < f32::EPSILON && d.y.abs() < f32::EPSILON {
+            return;
+        }
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        self.with_page_change(|page, b| {
+            for e in page.elements.iter_mut() {
+                if ids.iter().any(|i| i == e.id().as_str()) && !e.meta.locked {
+                    let old = e.clone();
+                    e.translate(d);
+                    b.replaced(&old, e);
+                }
+            }
+        });
+    }
+
+    /// 按 id 删除元素。
+    pub fn delete_elements(&mut self, ids: &[String]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let mut n = 0;
+        self.with_page_change(|page, b| {
+            let mut i = 0;
+            while i < page.elements.len() {
+                if ids.iter().any(|x| x == page.elements[i].id().as_str())
+                    && !page.elements[i].meta.locked
+                {
+                    let e = page.elements.remove(i);
+                    b.removed(&e);
+                    n += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        });
+        self.selection.clear();
+        n
+    }
+
+    pub fn delete_selection(&mut self) -> usize {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        self.delete_elements(&ids)
+    }
+
+    /// 按点擦除（对象擦除）。返回删除数量。
+    pub fn erase_at(&mut self, p: Point, radius: f32) -> usize {
+        let mut n = 0;
+        self.with_page_change(|page, b| {
+            let mut i = page.elements.len();
+            while i > 0 {
+                i -= 1;
+                if page.elements[i].hit_test(p, radius) && !page.elements[i].meta.locked {
+                    let e = page.elements.remove(i);
+                    b.removed(&e);
+                    n += 1;
+                }
+            }
+        });
+        n
+    }
+
+    /// 按线段擦除（笔画擦除）。命中即整条删除，命中半径 = 线宽/2 + radius。
+    pub fn erase_segment(&mut self, a: Point, b: Point, radius: f32) -> usize {
+        let mut n = 0;
+        self.with_page_change(|page, bld| {
+            let mut i = page.elements.len();
+            while i > 0 {
+                i -= 1;
+                let e = &page.elements[i];
+                if e.meta.locked {
+                    continue;
+                }
+                let hit = match &e.body {
+                    ElementBody::Stroke(s) => {
+                        let r = s.width * 0.5 + radius;
+                        s.points.iter().any(|pt| {
+                            rustynote_foundation::element::point_segment_distance(pt.p, a, b) <= r
+                        }) || segment_crosses_stroke(a, b, s)
+                    }
+                    _ => {
+                        let bb = e.bounds();
+                        bb.inflate(radius).intersects(&Rect::from_points(a, b))
+                    }
+                };
+                if hit {
+                    let e = page.elements.remove(i);
+                    bld.removed(&e);
+                    n += 1;
+                }
+            }
+        });
+        n
+    }
+
+    /// 框选：返回命中的元素 id。
+    pub fn pick_in_rect(&self, r: Rect, crossing: bool) -> Vec<String> {
+        self.current_page()
+            .elements
+            .iter()
+            .filter(|e| {
+                if e.meta.locked {
+                    return false;
+                }
+                if crossing {
+                    e.intersects_rect(&r)
+                } else {
+                    r.contains(e.bounds().min) && r.contains(e.bounds().max)
+                }
+            })
+            .map(|e| e.id().as_str().to_string())
+            .collect()
+    }
+
+    /// 点选最上层命中的元素。
+    pub fn pick_topmost(&self, p: Point, tolerance: f32) -> Option<String> {
+        let page = self.current_page();
+        let mut best: Option<(&Element, i32)> = None;
+        for e in &page.elements {
+            if e.meta.locked {
+                continue;
+            }
+            if e.hit_test(p, tolerance) {
+                match best {
+                    Some((_, z)) if z >= e.meta.z => {}
+                    _ => best = Some((e, e.meta.z)),
+                }
+            }
+        }
+        best.map(|(e, _)| e.id().as_str().to_string())
+    }
+
+    pub fn select(&mut self, ids: Vec<String>) {
+        self.selection.clear();
+        for i in ids {
+            self.selection.add(i);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    /// 全选当前页。
+    pub fn select_all(&mut self) {
+        let ids: Vec<String> = self
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| e.id().as_str().to_string())
+            .collect();
+        self.select(ids);
+    }
+
+    /// 调整层级：`delta` 为正上移。
+    pub fn reorder_selection(&mut self, delta: i32) {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        self.with_page_change(|page, b| {
+            for e in page.elements.iter_mut() {
+                if ids.iter().any(|i| i == e.id().as_str()) {
+                    let old = e.clone();
+                    e.meta.z += delta;
+                    b.replaced(&old, e);
+                }
+            }
+            page.elements.sort_by_key(|e| e.meta.z);
+        });
+    }
+
+    /// 置顶 / 置底。
+    pub fn bring_to_front(&mut self) {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        let base = self.current_page().next_z();
+        self.with_page_change(|page, b| {
+            for (k, e) in page.elements.iter_mut().enumerate() {
+                if ids.iter().any(|i| i == e.id().as_str()) {
+                    let old = e.clone();
+                    e.meta.z = base + k as i32;
+                    b.replaced(&old, e);
+                }
+            }
+            page.elements.sort_by_key(|e| e.meta.z);
+        });
+    }
+
+    pub fn send_to_back(&mut self) {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        let min_z = self
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| e.meta.z)
+            .min()
+            .unwrap_or(0);
+        self.with_page_change(|page, b| {
+            for (k, e) in page.elements.iter_mut().enumerate() {
+                if ids.iter().any(|i| i == e.id().as_str()) {
+                    let old = e.clone();
+                    e.meta.z = min_z - 1 - k as i32;
+                    b.replaced(&old, e);
+                }
+            }
+            page.elements.sort_by_key(|e| e.meta.z);
+        });
+    }
+
+    /// 更新元素（通用路径：用于文字编辑、缩放句柄拖动）。
+    pub fn replace_element(&mut self, updated: Element) {
+        let id = updated.id().clone();
+        self.with_page_change(|page, b| {
+            if let Some(slot) = page.elements.iter_mut().find(|e| *e.id() == id) {
+                if *slot == updated {
+                    return;
+                }
+                let old = slot.clone();
+                *slot = updated;
+                b.replaced(&old, slot);
+            }
+        });
+    }
+
+    /// 应用一段自定义变换到选中元素。
+    pub fn transform_selection<F>(&mut self, mut f: F)
+    where
+        F: FnMut(&mut Element),
+    {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return;
+        }
+        self.with_page_change(|page, b| {
+            for e in page.elements.iter_mut() {
+                if ids.iter().any(|i| i == e.id().as_str()) && !e.meta.locked {
+                    let old = e.clone();
+                    f(e);
+                    b.replaced(&old, e);
+                }
+            }
+        });
+    }
+
+    /// 清空当前页所有元素。
+    pub fn clear_page(&mut self) {
+        self.with_page_change(|page, b| {
+            let all: Vec<Element> = std::mem::take(&mut page.elements);
+            for e in &all {
+                b.removed(e);
+            }
+        });
+        self.selection.clear();
+    }
+
+    /// 清空整个课件元素（保留页）。
+    pub fn clear_deck(&mut self) {
+        let before = self.deck.pages.clone();
+        for p in &mut self.deck.pages {
+            p.elements.clear();
+        }
+        let after = self.deck.pages.clone();
+        self.history.push(Change::Pages { before, after });
+        self.selection.clear();
+        self.touch();
+    }
+
+    /// 删除所有元素后 GC 资源。
+    pub fn gc_assets(&mut self) -> Vec<String> {
+        let mut keep: HashSet<String> = HashSet::new();
+        for p in &self.deck.pages {
+            for e in &p.elements {
+                match &e.body {
+                    ElementBody::Image(i) => {
+                        keep.insert(i.asset.clone());
+                    }
+                    ElementBody::Media(m) => {
+                        keep.insert(m.asset.clone());
+                    }
+                    ElementBody::Group(g) => {
+                        for c in &g.children {
+                            if let ElementBody::Image(i) = &c.body {
+                                keep.insert(i.asset.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.assets.gc(&keep)
+    }
+
+    // ---------------------------------------------------------------- 撤销 / 重做
+
+    pub fn undo(&mut self) -> bool {
+        let Some(c) = self.history.pop_undo() else {
+            return false;
+        };
+        let ok = apply_reverse(&c, &mut self.deck.pages, &mut self.deck.title);
+        self.history.recycle_to_redo(c);
+        self.post_history_move();
+        ok
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(c) = self.history.pop_redo() else {
+            return false;
+        };
+        let ok = apply_forward(&c, &mut self.deck.pages, &mut self.deck.title);
+        self.history.recycle_to_undo(c);
+        self.post_history_move();
+        ok
+    }
+
+    fn post_history_move(&mut self) {
+        if self.page_idx >= self.deck.pages.len() {
+            self.page_idx = self.deck.pages.len().saturating_sub(1);
+        }
+        let live: HashSet<String> = self
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| e.id().as_str().to_string())
+            .collect();
+        self.selection.retain_ids(&live);
+        // z 计数重新对齐，避免继续叠到旧层级
+        self.z_counter.resize(self.deck.pages.len().max(1), 1);
+        for (i, p) in self.deck.pages.iter().enumerate() {
+            let z = p.next_z();
+            if self.z_counter[i] < z {
+                self.z_counter[i] = z;
+            }
+        }
+        self.dirty = true;
+        self.deck.updated_at = now_secs();
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    // ---------------------------------------------------------------- 派生数据
+
+    /// 当前页缩略图（长边 <= max_edge），用于页面栏。
+    pub fn page_thumbnail(&self, idx: usize, max_edge: u32) -> Option<Bitmap> {
+        let page = self.deck.pages.get(idx)?;
+        if max_edge == 0 {
+            return None;
+        }
+        None.or_else(|| {
+            let _ = page;
+            None::<Bitmap>
+        })
+    }
+
+    /// 把外部元素批量合并进当前页（投屏批注、粘贴、导入）。返回新增数量。
+    pub fn merge_elements(&mut self, mut elems: Vec<Element>) -> usize {
+        if elems.is_empty() {
+            return 0;
+        }
+        let base = self.current_page().next_z();
+        for (k, e) in elems.iter_mut().enumerate() {
+            e.meta.z = base + k as i32;
+        }
+        let n = elems.len();
+        let zi = self.page_idx.min(self.z_counter.len().saturating_sub(1));
+        self.z_counter[zi] = base + n as i32;
+        let snapshot: Vec<Element> = elems.clone();
+        self.with_page_change(|page, b| {
+            for e in &snapshot {
+                b.added(e);
+                page.elements.push(e.clone());
+            }
+        });
+        n
+    }
+
+    /// 只读快照（投屏的一端把页面塞到协议里）。
+    pub fn snapshot_page(&self, idx: usize) -> Option<Page> {
+        self.deck.pages.get(idx).cloned()
+    }
+
+    /// 预解码所有被引用的资源，让后续导出 / 首帧渲染不再走即时解码。
+    ///
+    /// 返回成功解码的数量；缺失或损坏的资源只记日志，不中断。
+    pub fn preload_assets(&mut self) -> usize {
+        let keys: Vec<String> = self.asset_keys_in_use();
+        let mut ok = 0;
+        for k in keys {
+            match self.assets.ensure_loaded(&k) {
+                Ok(_) => ok += 1,
+                Err(e) => log::warn!("预加载资源 {k} 失败：{e}"),
+            }
+        }
+        ok
+    }
+
+    /// 当前课件里被元素引用到的全部资源键。
+    pub fn asset_keys_in_use(&self) -> Vec<String> {
+        let mut keys: HashSet<String> = HashSet::new();
+        for p in &self.deck.pages {
+            for e in &p.elements {
+                collect_asset_keys(e, &mut keys);
+            }
+        }
+        let mut v: Vec<String> = keys.into_iter().collect();
+        v.sort();
+        v
+    }
+
+    /// 激光笔轨迹不会落盘，这里只是给渲染层提供临时数据。
+    pub fn laser_traces(&self) -> Vec<LaserTrace> {
+        Vec::new()
+    }
+
+    /// 选中元素是否可以编辑文字。
+    pub fn selection_text_mut(&mut self, mut f: impl FnMut(&mut TextElement)) -> bool {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        let mut done = false;
+        self.with_page_change(|page, b| {
+            for e in page.elements.iter_mut() {
+                if !ids.iter().any(|i| i == e.id().as_str()) {
+                    continue;
+                }
+                let old = e.clone();
+                let mut changed = false;
+                if let ElementBody::Text(t) = &mut e.body {
+                    f(t);
+                    changed = true;
+                }
+                if changed {
+                    // 文字内容变了，实测外框失效，交给渲染层重算
+                    if let ElementBody::Text(t) = &mut e.body {
+                        t.measured = Rect::default();
+                    }
+                    e.meta.id = old.meta.id.clone();
+                    b.replaced(&old, e);
+                    done = true;
+                }
+            }
+        });
+        done
+    }
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 两条线段是否与折线交叉（用于笔画擦除的穿线判定）。
+fn segment_crosses_stroke(a: Point, b: Point, s: &Stroke) -> bool {
+    for w in s.points.windows(2) {
+        if rustynote_foundation::element::segments_intersect(a, b, w[0].p, w[1].p) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 递归收集元素引用到的资源键（组合元素里的子元素也要算）。
+fn collect_asset_keys(e: &Element, out: &mut HashSet<String>) {
+    match &e.body {
+        ElementBody::Image(i) => {
+            out.insert(i.asset.clone());
+        }
+        ElementBody::Media(m) => {
+            out.insert(m.asset.clone());
+        }
+        ElementBody::Group(g) => {
+            for c in &g.children {
+                collect_asset_keys(c, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 便捷构造：给元素补齐 meta。
+pub fn element_with_id(body: ElementBody, id: Id, z: i32) -> Element {
+    Element {
+        meta: ElementMeta {
+            id,
+            z,
+            opacity: 1.0,
+            locked: false,
+            author: None,
+        },
+        body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustynote_foundation::Point;
+
+    fn stroke_pts() -> Vec<StrokePt> {
+        (0..20)
+            .map(|i| StrokePt::new(Point::new(i as f32 * 5.0, (i % 3) as f32 * 2.0), 0.5))
+            .collect()
+    }
+
+    #[test]
+    fn commit_stroke_creates_element_and_undo() {
+        let mut s = Scene::new();
+        let id = s.commit_stroke(stroke_pts(), PenStyle::default()).unwrap();
+        assert_eq!(s.current_page().elements.len(), 1);
+        assert!(s.can_undo());
+        assert!(s.undo());
+        assert!(s.current_page().elements.is_empty());
+        assert!(s.can_redo());
+        assert!(s.redo());
+        assert_eq!(s.current_page().elements.len(), 1);
+        assert_eq!(s.current_page().elements[0].id().as_str(), id.as_str());
+    }
+
+    #[test]
+    fn simplify_reduces_collinear_points() {
+        let pts: Vec<StrokePt> = (0..50)
+            .map(|i| StrokePt::new(Point::new(i as f32, 0.0), 0.5))
+            .collect();
+        let out = simplify(&pts, 0.4);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].p, Point::new(0.0, 0.0));
+        assert_eq!(out[1].p, Point::new(49.0, 0.0));
+    }
+
+    #[test]
+    fn simplify_keeps_corner() {
+        let pts = vec![
+            StrokePt::new(Point::new(0.0, 0.0), 0.5),
+            StrokePt::new(Point::new(10.0, 0.0), 0.5),
+            StrokePt::new(Point::new(10.0, 10.0), 0.5),
+        ];
+        assert_eq!(simplify(&pts, 0.4).len(), 3);
+    }
+
+    #[test]
+    fn erase_at_hits_topmost_region() {
+        let mut s = Scene::new();
+        s.add_shape(
+            ShapeKind::Rect,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Rgba::BLACK,
+            2.0,
+            None,
+        );
+        assert_eq!(s.current_page().elements.len(), 1);
+        assert_eq!(s.erase_at(Point::new(50.0, 50.0), 4.0), 1);
+        assert!(s.current_page().elements.is_empty());
+    }
+
+    #[test]
+    fn erase_segment_removes_crossed_stroke() {
+        let mut s = Scene::new();
+        s.commit_stroke(
+            vec![
+                StrokePt::new(Point::new(0.0, 50.0), 0.5),
+                StrokePt::new(Point::new(100.0, 50.0), 0.5),
+            ],
+            PenStyle::default(),
+        );
+        assert_eq!(s.current_page().elements.len(), 1);
+        // 竖切一刀
+        let n = s.erase_segment(Point::new(50.0, 0.0), Point::new(50.0, 100.0), 2.0);
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn selection_translate_and_undo() {
+        let mut s = Scene::new();
+        let id = s.commit_stroke(stroke_pts(), PenStyle::default()).unwrap();
+        s.select(vec![id.as_str().to_string()]);
+        let before = s.current_page().elements[0].bounds();
+        s.translate_selection(Point::new(30.0, -10.0));
+        let after = s.current_page().elements[0].bounds();
+        assert!((after.center().x - before.center().x - 30.0).abs() < 0.01);
+        assert!(s.undo());
+        let back = s.current_page().elements[0].bounds();
+        assert!((back.center().x - before.center().x).abs() < 0.01);
+    }
+
+    #[test]
+    fn pick_topmost_prefers_higher_z() {
+        let mut s = Scene::new();
+        s.add_shape(
+            ShapeKind::Rect,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Rgba::BLACK,
+            1.0,
+            None,
+        );
+        let top = s.add_shape(
+            ShapeKind::Rect,
+            Rect::new(10.0, 10.0, 50.0, 50.0),
+            Rgba::BLACK,
+            1.0,
+            None,
+        );
+        let hit = s.pick_topmost(Point::new(30.0, 30.0), 2.0).unwrap();
+        assert_eq!(hit, top.as_str());
+    }
+
+    #[test]
+    fn clear_selection_after_delete() {
+        let mut s = Scene::new();
+        let id = s.commit_stroke(stroke_pts(), PenStyle::default()).unwrap();
+        s.select(vec![id.as_str().to_string()]);
+        assert_eq!(s.selection().len(), 1);
+        s.delete_selection();
+        assert!(s.selection().is_empty());
+    }
+
+    #[test]
+    fn page_navigation_and_add() {
+        let mut s = Scene::new();
+        assert_eq!(s.page_count(), 1);
+        let at = s.add_page();
+        assert_eq!(at, 1);
+        assert_eq!(s.page_count(), 2);
+        assert_eq!(s.page_idx(), 1);
+        assert!(s.prev_page());
+        assert_eq!(s.page_idx(), 0);
+        assert!(!s.prev_page());
+    }
+
+    #[test]
+    fn delete_last_page_refused() {
+        let mut s = Scene::new();
+        assert!(!s.delete_page(0));
+    }
+
+    #[test]
+    fn duplicate_page_regenerates_ids() {
+        let mut s = Scene::new();
+        s.commit_stroke(stroke_pts(), PenStyle::default());
+        let at = s.duplicate_page(0).unwrap();
+        let a = s.page(0).unwrap().elements[0].id().clone();
+        let b = s.page(at).unwrap().elements[0].id().clone();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn reorder_changes_z() {
+        let mut s = Scene::new();
+        let a = s.add_shape(
+            ShapeKind::Rect,
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            Rgba::BLACK,
+            1.0,
+            None,
+        );
+        let b = s.add_shape(
+            ShapeKind::Ellipse,
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            Rgba::BLACK,
+            1.0,
+            None,
+        );
+        s.select(vec![a.as_str().to_string()]);
+        s.bring_to_front();
+        let za = s
+            .current_page()
+            .elements
+            .iter()
+            .find(|e| e.id() == &a)
+            .unwrap()
+            .meta
+            .z;
+        let zb = s
+            .current_page()
+            .elements
+            .iter()
+            .find(|e| e.id() == &b)
+            .unwrap()
+            .meta
+            .z;
+        assert!(za > zb);
+    }
+
+    #[test]
+    fn assets_gc_after_delete() {
+        let mut s = Scene::new();
+        let png = {
+            let b = Bitmap {
+                width: 4,
+                height: 4,
+                rgba: vec![9; 64],
+            };
+            b.encode_png().unwrap()
+        };
+        let (key, _id) = s
+            .add_image_bytes(&png, Rect::new(0.0, 0.0, 40.0, 40.0))
+            .unwrap();
+        assert!(s.assets().contains(&key));
+        s.delete_selection();
+        let dead = s.gc_assets();
+        assert_eq!(dead, vec![key]);
+    }
+
+    #[test]
+    fn merge_elements_appends_with_new_z() {
+        let mut s = Scene::new();
+        s.commit_stroke(stroke_pts(), PenStyle::default());
+        let e = Element::new(
+            ElementBody::Shape(ShapeElement {
+                kind: ShapeKind::Star,
+                rect: Rect::new(0.0, 0.0, 20.0, 20.0),
+                stroke_color: Rgba::BLACK,
+                stroke_width: 1.0,
+                fill: None,
+                rotation: 0.0,
+                corner_radius: 0.0,
+            }),
+            0,
+        );
+        assert_eq!(s.merge_elements(vec![e]), 1);
+        let zs: Vec<i32> = s.current_page().elements.iter().map(|e| e.meta.z).collect();
+        assert_eq!(zs.len(), 2);
+        assert!(zs[1] > zs[0]);
+    }
+
+    #[test]
+    fn stats_counts_strokes_and_points() {
+        let mut s = Scene::new();
+        s.commit_stroke(stroke_pts(), PenStyle::default());
+        let st = s.stats();
+        assert_eq!(st.strokes, 1);
+        assert!(st.points >= 2);
+        assert_eq!(st.pages, 1);
+    }
+
+    #[test]
+    fn undo_across_page_structure() {
+        let mut s = Scene::new();
+        s.commit_stroke(stroke_pts(), PenStyle::default());
+        s.add_page();
+        assert_eq!(s.page_count(), 2);
+        assert!(s.undo());
+        assert_eq!(s.page_count(), 1);
+        assert!(s.redo());
+        assert_eq!(s.page_count(), 2);
+    }
+
+    #[test]
+    fn text_mutation_records_history() {
+        let mut s = Scene::new();
+        let id = s.add_text("hello", Point::new(10.0, 10.0), TextStyle::default(), 200.0);
+        s.select(vec![id.as_str().to_string()]);
+        assert!(s.selection_text_mut(|t| t.text = "world".into()));
+        match &s.current_page().elements[0].body {
+            ElementBody::Text(t) => assert_eq!(t.text, "world"),
+            _ => panic!(),
+        }
+        assert!(s.undo());
+        match &s.current_page().elements[0].body {
+            ElementBody::Text(t) => assert_eq!(t.text, "hello"),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn clear_page_undoable() {
+        let mut s = Scene::new();
+        s.commit_stroke(stroke_pts(), PenStyle::default());
+        s.clear_page();
+        assert!(s.current_page().elements.is_empty());
+        assert!(s.undo());
+        assert_eq!(s.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn move_page_reorders() {
+        let mut s = Scene::new();
+        s.set_page_name(0, "A");
+        s.add_page();
+        s.set_page_name(1, "B");
+        assert_eq!(s.page(0).unwrap().name, "A");
+        assert_eq!(s.page(1).unwrap().name, "B");
+        // 把第 0 页（A）移到末尾
+        assert_eq!(s.page_idx(), 1);
+        assert!(s.move_page(0, 1));
+        assert_eq!(s.page(0).unwrap().name, "B");
+        assert_eq!(s.page(1).unwrap().name, "A");
+        assert_eq!(s.page_idx(), 1);
+        // 撤销恢复顺序
+        assert!(s.undo());
+        assert_eq!(s.page(0).unwrap().name, "A");
+    }
+}

@@ -1,0 +1,563 @@
+//! 投屏桥接：把 `rustynote-cast` 的会话包装成界面能消费的状态快照。
+//!
+//! 关键设计：**懒启动**。`CastBridge::new` 不绑定任何端口、不创建线程，
+//! 只有用户真的点了「开始投屏」才启动 `CastHost`/`CastClient`。
+//! 这是启动速度指标的一部分：不投屏的白板启动路径完全不碰网络。
+#![allow(dead_code)] // 刻意保留的公开 API 面（外壳当前未全部调用，测试与后续功能会用）
+
+use rustynote_cast::{
+    CaptureSource, CastClient, CastEvent, CastHost, ClientConfig, DeviceInfo, HostConfig,
+    HotspotController, HotspotInfo, NetworkDiag,
+};
+use rustynote_foundation::{Capabilities, MirrorState, QualityPreset, QualityRequest, StatsReport};
+use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+/// 界面需要展示的投屏状态。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CastSnapshot {
+    pub state: MirrorState,
+    pub pin: String,
+    pub quality: QualityPreset,
+    pub auto_quality: bool,
+    pub allow_remote_input: bool,
+    pub host_only: bool,
+    pub device_count: usize,
+    pub connected: Option<String>,
+    pub stats: Option<StatsReport>,
+    pub packet_loss_hint: Option<String>,
+    pub preview: Option<(u32, u32, Vec<u8>)>,
+    pub hotspot: Option<HotspotInfo>,
+    pub error: Option<String>,
+    pub local_ips: Vec<String>,
+    pub role: CastRole,
+}
+
+impl Default for CastSnapshot {
+    fn default() -> Self {
+        Self {
+            state: MirrorState::Idle,
+            pin: String::new(),
+            quality: QualityPreset::High,
+            auto_quality: true,
+            allow_remote_input: true,
+            host_only: true,
+            device_count: 0,
+            connected: None,
+            stats: None,
+            packet_loss_hint: None,
+            preview: None,
+            hotspot: None,
+            error: None,
+            local_ips: Vec::new(),
+            role: CastRole::Receiver,
+        }
+    }
+}
+
+/// 本机在投屏里的角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastRole {
+    /// 接收端（教师电脑，被别人投屏上来）。
+    Receiver,
+    /// 发送端（把自己的屏幕投到对方的 RustyNote）。
+    Sender,
+}
+
+/// 传给界面的桥接事件。
+#[derive(Debug, Clone, PartialEq)]
+pub enum BridgeEvent {
+    Toast(String),
+    Title(String),
+    Stopped,
+}
+
+/// 桥接配置。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeConfig {
+    pub display_name: String,
+    pub need_pin: bool,
+    pub auto_start_quality: QualityPreset,
+    pub allow_remote_input: bool,
+    pub host_only: bool,
+}
+
+impl Default for BridgeConfig {
+    fn default() -> Self {
+        Self {
+            display_name: rustynote_platform::hostname(),
+            need_pin: true,
+            auto_start_quality: QualityPreset::High,
+            allow_remote_input: true,
+            host_only: true,
+        }
+    }
+}
+
+/// 投屏桥。
+pub struct CastBridge {
+    cfg: BridgeConfig,
+    snap: CastSnapshot,
+    host: Option<CastHost>,
+    client: Option<CastClient>,
+    rx: Option<Receiver<CastEvent>>,
+    /// 设备表（由事件维护，避免每帧查询锁）。
+    devices: HashMap<String, DeviceInfo>,
+    stats: HashMap<String, StatsReport>,
+    /// 热点的可用性在启动时探一次，之后缓存（探测会执行外部命令，不能每帧做）。
+    hotspot_available: Option<bool>,
+}
+
+impl CastBridge {
+    pub fn new(cfg: BridgeConfig) -> Self {
+        let mut snap = CastSnapshot::default();
+        snap.pin = String::new();
+        snap.quality = cfg.auto_start_quality;
+        snap.allow_remote_input = cfg.allow_remote_input;
+        snap.host_only = cfg.host_only;
+        self_ip_hint(&mut snap);
+        Self {
+            cfg,
+            snap,
+            host: None,
+            client: None,
+            rx: None,
+            devices: HashMap::new(),
+            stats: HashMap::new(),
+            hotspot_available: None,
+        }
+    }
+
+    pub fn snapshot(&self) -> &CastSnapshot {
+        &self.snap
+    }
+
+    pub fn devices(&self) -> Vec<DeviceInfo> {
+        let mut v: Vec<DeviceInfo> = self.devices.values().cloned().collect();
+        v.sort_by(|a, b| {
+            b.last_seen_ms
+                .cmp(&a.last_seen_ms)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        v
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.host.is_some() || self.client.is_some()
+    }
+
+    pub fn role(&self) -> CastRole {
+        self.snap.role
+    }
+
+    /// 作为接收端启动（本机被投屏）。
+    pub fn start_receiver(&mut self) -> Result<(), String> {
+        if self.host.is_some() {
+            return Ok(());
+        }
+        let cfg = HostConfig {
+            name: self.cfg.display_name.clone(),
+            need_pin: self.cfg.need_pin,
+            quality: self.snap.quality.profile(),
+            caps: Capabilities::lan_default(),
+            network: rustynote_platform::hostname(),
+            ..HostConfig::default()
+        };
+        match CastHost::start(cfg) {
+            Ok(h) => {
+                self.snap.pin = h.pin().to_string();
+                self.rx = Some(h.events());
+                self.host = Some(h);
+                self.snap.role = CastRole::Receiver;
+                self.snap.state = MirrorState::WaitingDevice;
+                self.snap.error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.snap.state = MirrorState::Failed;
+                let msg = format!("投屏服务启动失败：{e}");
+                self.snap.error = Some(msg.clone());
+                Err(msg)
+            }
+        }
+    }
+
+    /// 作为发送端连接某台设备。
+    pub fn connect_sender(&mut self, device: &DeviceInfo, pin: &str) -> Result<(), String> {
+        if self.client.is_none() {
+            let cfg = ClientConfig {
+                name: self.cfg.display_name.clone(),
+                ..ClientConfig::default()
+            };
+            match CastClient::new(cfg) {
+                Ok(c) => {
+                    self.rx = Some(c.events());
+                    self.client = Some(c);
+                }
+                Err(e) => return Err(format!("初始化发送端失败：{e}")),
+            }
+        }
+        let c = self.client.as_ref().unwrap();
+        c.connect(device, pin).map_err(|e| e.to_string())?;
+        self.snap.role = CastRole::Sender;
+        self.snap.state = MirrorState::Handshaking;
+        self.snap.connected = Some(device.name.clone());
+        Ok(())
+    }
+
+    /// 发送端开始抓屏投屏。
+    pub fn start_sending(&mut self, source: CaptureSource) -> Result<(), String> {
+        let Some(c) = self.client.as_ref() else {
+            return Err("未连接设备".into());
+        };
+        let q = QualityRequest {
+            preset: self.snap.quality,
+            viewport: None,
+            prefer: None,
+        };
+        c.start_mirror(source, q).map_err(|e| e.to_string())?;
+        self.snap.state = MirrorState::Streaming;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(h) = self.host.as_mut() {
+            h.stop();
+        }
+        if let Some(c) = self.client.as_mut() {
+            c.stop();
+        }
+        self.host = None;
+        self.client = None;
+        self.rx = None;
+        self.devices.clear();
+        self.stats.clear();
+        self.snap.state = MirrorState::Idle;
+        self.snap.connected = None;
+        self.snap.stats = None;
+        self.snap.preview = None;
+        self.snap.pin.clear();
+    }
+
+    pub fn set_quality(&mut self, q: QualityPreset) {
+        self.snap.quality = q;
+        if let Some(h) = self.host.as_ref() {
+            h.set_quality(q.profile());
+        }
+    }
+
+    pub fn set_auto_quality(&mut self, on: bool) {
+        self.snap.auto_quality = on;
+    }
+
+    pub fn set_remote_input(&mut self, on: bool) {
+        self.snap.allow_remote_input = on;
+        self.cfg.allow_remote_input = on;
+    }
+
+    pub fn set_host_only(&mut self, on: bool) {
+        self.snap.host_only = on;
+    }
+
+    /// 开关离线热点。返回热点信息。
+    pub fn set_hotspot(&mut self, on: bool) -> Result<Option<HotspotInfo>, String> {
+        if on {
+            let ssid = format!("RustyNote-{}", short_suffix(&self.cfg.display_name));
+            let pass = pin_like_password();
+            match HotspotController::enable(&ssid, &pass) {
+                Ok(info) => {
+                    self.snap.hotspot = Some(info.clone());
+                    self.snap.local_ips = HotspotController::current()
+                        .and_then(|h| h.ip)
+                        .map(|ip| vec![ip.to_string()])
+                        .unwrap_or_else(|| self.snap.local_ips.clone());
+                    Ok(Some(info))
+                }
+                Err(e) => {
+                    self.snap.error = Some(format!("热点开启失败：{e}"));
+                    Err(e.to_string())
+                }
+            }
+        } else {
+            HotspotController::disable().map_err(|e| e.to_string())?;
+            self.snap.hotspot = None;
+            Ok(None)
+        }
+    }
+
+    pub fn hotspot_available(&mut self) -> bool {
+        if self.hotspot_available.is_none() {
+            self.hotspot_available = Some(HotspotController::available());
+        }
+        self.hotspot_available.unwrap_or(false)
+    }
+
+    /// 网络诊断（只在用户点「诊断」时调用）。
+    pub fn diagnose(&mut self) -> NetworkDiag {
+        let d = rustynote_cast::diagnose();
+        self.snap.local_ips = d.locals.iter().map(|i| i.to_string()).collect();
+        if !d.multicast_ok {
+            self.snap.packet_loss_hint = Some("组播受限，已回退广播发现".into());
+        }
+        d
+    }
+
+    /// 轮询投屏事件。返回给外壳的提示事件。
+    pub fn poll(&mut self) -> Vec<BridgeEvent> {
+        let mut out = Vec::new();
+        // 先取走事件避免同时借用 self
+        let events: Vec<CastEvent> = match &self.rx {
+            Some(rx) => {
+                let mut v = Vec::new();
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(0)) {
+                        Ok(e) => v.push(e),
+                        Err(_) => break,
+                    }
+                    if v.len() >= 256 {
+                        break;
+                    }
+                }
+                v
+            }
+            None => Vec::new(),
+        };
+        for e in events {
+            match e {
+                CastEvent::DeviceFound(d) | CastEvent::DeviceUpdated(d) => {
+                    self.snap.device_count = self.devices.len().max(1);
+                    self.devices.insert(d.device_id.clone(), d);
+                    self.snap.device_count = self.devices.len();
+                }
+                CastEvent::DeviceLost(id) => {
+                    self.devices.remove(&id);
+                    self.snap.device_count = self.devices.len();
+                }
+                CastEvent::Connected {
+                    device, quality, ..
+                } => {
+                    self.snap.connected = Some(device.name.clone());
+                    self.snap.quality = quality.preset;
+                    self.snap.state = MirrorState::Negotiating;
+                    out.push(BridgeEvent::Toast(format!("已连接 {}", device.name)));
+                }
+                CastEvent::StateChanged(s) => {
+                    self.snap.state = s;
+                }
+                CastEvent::Frame(f) => {
+                    // 预览只保留 1/4 缩略，避免占内存
+                    if self
+                        .snap
+                        .preview
+                        .as_ref()
+                        .map(|(w, h, _)| (*w as u64 * *h as u64) < 64 * 1024)
+                        .unwrap_or(true)
+                    {
+                        if let Some((w, h, px)) = thumb_rgba(&f.pixels, f.width, f.height, 320) {
+                            self.snap.preview = Some((w, h, px))
+                        }
+                    }
+                }
+                CastEvent::Stats(s) => {
+                    self.snap.stats = Some(s);
+                    if let Some(id) = &self.snap.connected {
+                        self.stats.insert(id.clone(), s);
+                    }
+                    if s.latency_ms_est > 200
+                        && s.quality
+                            .map(|q| q != QualityPreset::Minimal)
+                            .unwrap_or(true)
+                    {
+                        self.snap.packet_loss_hint =
+                            Some(format!("延迟偏高 {} ms", s.latency_ms_est));
+                        self.snap.state = MirrorState::Degraded;
+                    } else if s.latency_ms_est < 120 {
+                        if self.snap.state == MirrorState::Degraded {
+                            self.snap.state = MirrorState::Streaming;
+                        }
+                        self.snap.packet_loss_hint = None;
+                    }
+                }
+                CastEvent::RemoteInput(_) => {
+                    // 反向控制由外壳订阅后注入本地输入（见 main.rs 的处理）
+                }
+                CastEvent::Error(msg) => {
+                    self.snap.error = Some(msg.clone());
+                    self.snap.state = MirrorState::Failed;
+                    out.push(BridgeEvent::Toast(msg));
+                }
+                CastEvent::Stopped { by_remote } => {
+                    self.snap.state = MirrorState::Idle;
+                    self.snap.connected = None;
+                    let m = if by_remote {
+                        "对方已停止投屏"
+                    } else {
+                        "投屏已停止"
+                    };
+                    out.push(BridgeEvent::Toast(m.to_string()));
+                    out.push(BridgeEvent::Stopped);
+                }
+            }
+        }
+        // 设备存活检查（每帧跑，成本极低）
+        let now = now_ms();
+        let before = self.devices.len();
+        self.devices.retain(|_, d| d.is_alive(now));
+        if self.devices.len() != before {
+            self.snap.device_count = self.devices.len();
+        }
+        out
+    }
+
+    /// 会话统计（UI 用）。
+    pub fn session_stats(&self) -> Vec<(String, StatsReport)> {
+        let mut v: Vec<(String, StatsReport)> =
+            self.stats.iter().map(|(k, s)| (k.clone(), *s)).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn self_ip_hint(snap: &mut CastSnapshot) {
+    let locals = rustynote_platform::local_ipv4_list();
+    snap.local_ips = locals.iter().map(|i| i.to_string()).collect();
+}
+
+fn short_suffix(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if cleaned.len() >= 4 {
+        cleaned[cleaned.len() - 4..].to_string()
+    } else if cleaned.is_empty() {
+        "0000".to_string()
+    } else {
+        format!("{:0>4}", cleaned)
+    }
+}
+
+/// 生成一个 8 位数字热点密码。
+fn pin_like_password() -> String {
+    let n = now_ms();
+    format!("{:08}", (n % 90_000_000) + 10_000_000)
+}
+
+/// 最近邻缩放到长边 `max_edge`（预览用，快而够用）。
+fn thumb_rgba(src: &[u8], w: u32, h: u32, max_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if w == 0 || h == 0 || src.len() < (w as usize * h as usize * 4) {
+        return None;
+    }
+    let long = w.max(h);
+    if long <= max_edge {
+        return None;
+    }
+    let k = max_edge as f32 / long as f32;
+    let nw = ((w as f32 * k).round() as u32).max(1);
+    let nh = ((h as f32 * k).round() as u32).max(1);
+    let mut out = vec![0u8; nw as usize * nh as usize * 4];
+    for y in 0..nh {
+        let sy = ((y as f32 / k) as u32).min(h - 1);
+        for x in 0..nw {
+            let sx = ((x as f32 / k) as u32).min(w - 1);
+            let so = ((sy * w + sx) * 4) as usize;
+            let do_ = ((y * nw + x) * 4) as usize;
+            out[do_..do_ + 4].copy_from_slice(&src[so..so + 4]);
+        }
+    }
+    Some((nw, nh, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_is_lazy_and_does_not_bind_ports() {
+        let b = CastBridge::new(BridgeConfig::default());
+        assert!(!b.is_running());
+        assert_eq!(b.snapshot().state, MirrorState::Idle);
+        assert!(b.devices().is_empty());
+    }
+
+    #[test]
+    fn snapshot_defaults_are_sane() {
+        let s = CastSnapshot::default();
+        assert_eq!(s.quality, QualityPreset::High);
+        assert!(s.auto_quality);
+        assert!(s.allow_remote_input);
+        assert!(s.host_only);
+        assert_eq!(s.role, CastRole::Receiver);
+        assert!(s.preview.is_none());
+    }
+
+    #[test]
+    fn quality_change_keeps_snapshot_in_sync() {
+        let mut b = CastBridge::new(BridgeConfig::default());
+        b.set_quality(QualityPreset::Low);
+        assert_eq!(b.snapshot().quality, QualityPreset::Low);
+        b.set_auto_quality(false);
+        assert!(!b.snapshot().auto_quality);
+    }
+
+    #[test]
+    fn stop_is_idempotent() {
+        let mut b = CastBridge::new(BridgeConfig::default());
+        b.stop();
+        b.stop();
+        assert!(!b.is_running());
+        assert_eq!(b.snapshot().state, MirrorState::Idle);
+    }
+
+    #[test]
+    fn poll_without_session_returns_empty() {
+        let mut b = CastBridge::new(BridgeConfig::default());
+        assert!(b.poll().is_empty());
+    }
+
+    #[test]
+    fn short_suffix_handles_names() {
+        assert_eq!(short_suffix("PC-A1B2"), "A1B2");
+        assert_eq!(short_suffix("x"), "000x");
+        assert_eq!(short_suffix(""), "0000");
+        assert_eq!(short_suffix("中文"), "0000");
+    }
+
+    #[test]
+    fn password_is_8_digits() {
+        let p = pin_like_password();
+        assert_eq!(p.len(), 8);
+        assert!(p.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn thumb_scales_down_only() {
+        let src = vec![9u8; 640 * 320 * 4];
+        assert!(thumb_rgba(&src, 64, 32, 320).is_none());
+        let (w, h, px) = thumb_rgba(&src, 640, 320, 320).unwrap();
+        assert_eq!((w, h), (320, 160));
+        assert_eq!(px.len(), 320 * 160 * 4);
+    }
+
+    #[test]
+    fn thumb_rejects_bad_buffer() {
+        assert!(thumb_rgba(&[0; 8], 640, 480, 320).is_none());
+        // 尺寸够大但缓冲不足
+        assert!(thumb_rgba(&[0; 64], 640, 480, 320).is_none());
+    }
+
+    #[test]
+    fn stats_sorted_by_device() {
+        let mut b = CastBridge::new(BridgeConfig::default());
+        b.stats.insert("b".into(), StatsReport::default());
+        b.stats.insert("a".into(), StatsReport::default());
+        let v = b.session_stats();
+        assert_eq!(v[0].0, "a");
+        assert_eq!(v[1].0, "b");
+    }
+}

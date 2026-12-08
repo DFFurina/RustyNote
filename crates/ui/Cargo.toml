@@ -1,0 +1,22 @@
+[package]
+name = "rustynote-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "RustyNote 界面层：egui 工具栏、页面缩略图、投屏面板、设置"
+
+[dependencies]
+rustynote-foundation = { workspace = true }
+rustynote-scene = { workspace = true }
+rustynote-cast = { workspace = true }
+rustynote-platform = { workspace = true }
+egui = { workspace = true }
+log = { workspace = true }
+qrcode = { workspace = true }
+image = { workspace = true }
+
+[lints]
+workspace = true

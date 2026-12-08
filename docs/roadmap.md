@@ -1,0 +1,103 @@
+# Roadmap
+
+三档清单。**已具备**只写代码里确实存在的部分；**下一版计划**写协议或依赖已经留位、但尚未接线的能力；**暂不做**逐条给出理由。
+
+## 已具备
+
+### foundation
+
+- 几何 / 颜色 / 元素模型 / 工具与样式枚举 / ID / 进程级限值（`limits`：页面默认 1600×900，缩放 0.10–12.0，单笔最多 20000 点，简化容差 0.35）。
+- 完整投屏协议 `cast_proto`：消息 action（`Master_Message` / `Mobile_Message` / `RustyNote_Discover` / `RustyNote_Announce`）、消息 ID 表（0–52、701–726、1000–1009）、统一信封 `MessageBase`、发现包 `DiscoverPacket`、能力位图 `Capabilities`（8 位）、握手结构 `ConnectionRequest` / `ConnectionReply`、错误码（0 / -1 / -2 / -3 / -4 / -5）、画质 5 档 `QualityPreset` + `QualityProfile`、信令结构（`StartMirrorRequest` / `StartMirrorReply` / `MirrorLifespan` / `IceConfig` / `CandidateSet`）、反向控制（`PointerEvent` / `KeyEvent` / `RemoteInput`）、统计 `StatsReport`、状态机 `MirrorState`（8 态）。协议版本 `PROTOCOL_VERSION = 1`。
+
+### scene
+
+- `Scene` 文档状态机：多页增删拷贝移动、切页、页面命名与尺寸、页面底色与背景样式（8 种）、选区（单选 / 切换 / 全选 / 交叉与包含框选）、z 序（置顶 / 置底 / 相对重排）、元素提交（手写笔 / 荧光笔 / 19 种图形 / 文字 / 图片字节与文件）、按对象与按轨迹擦除、位置平移与变换、元素合并、页面清空、资源回收 `gc_assets`。
+- 撤销重做 `History`：整页快照 + 元素差分混合，按页维护，`MAX_SNAPSHOT_ELEMS` = 400，`MAX_HISTORY` = 200，含内存估算与裁剪。
+- 资源库 `AssetStore`：内容哈希键（sha256 前 12 字节 + 扩展名）、原始字节常驻、解码位图 512 MB 像素预算 LRU、扩展名探测。
+- `.rnote` 读写：zip 容器、`rnote.json` 清单（格式名 `rustynote-deck`、版本 1、页数 / 元素数 / 资源数 / 标题 / 作者 / 时间戳 / deck 的 sha256）、`deck.json.zst`、assets 原样存储，写盘走 `.rnote.tmp` + rename。
+- 导出：`export_png`（单页 / 全部页）、`export_pdf`（多页，JPEG 或无损 RGB，可设 DPI），`ExportOptions`（缩放、裁剪内容包围盒、边距、背景、透明背景、跳过锁定元素）。
+- 自写编码器：基线 JPEG（零依赖，DCT + 标准量化表与 Huffman 表）、最小 PDF 写出器（FlateDecode 内容流 + DCTDecode / 无损 RGB 图像 XObject + 信息字典）。
+- CPU 软渲染导出路径：`render_page_cpu` / `render_all_pages_cpu`（tiny-skia），与 GPU 几何公式共用。
+
+### render
+
+- wgpu 渲染器：`Renderer` 批次绘制、字形缓存（`GlyphSlot`、`CacheStats`）、画布尺寸变换、页面元素绘制、叠加层绘制（选区 / 框选 / 吸附线 / 激光笔）。
+- 纯几何模块（可单测）：`mesh`（笔迹顶点）、`shape`（19 种图形路径三角化）、`bg`（8 种背景样式几何，`MAX_LINES` = 40000）、`overlay`（叠加层几何、选中与吸附配色、`LASER_TTL` = 1500 ms）。
+- 文本：fontdb 系统字体 + cosmic-text 排版 + 字形位图缓存，`LINE_SPACING` = 1.25，16 项 CJK 字体偏好表。
+- CPU 软渲染回退 `soft`（`MAX_SIDE` = 8192），与 GPU 路径共用几何公式，文字按最终像素尺寸重新排版。
+
+### cast
+
+- 发现 `disc`：UDP 组播 `239.255.71.10` + 有限广播双通道，`INTERVAL_MS` = 900、`POLL_MS` = 60、`EXPIRE_MS` = 500，组播被禁时靠广播兜底，设备表 TTL `DEVICE_TTL_MS` = 6000。
+- 接收端 `host`：广播自身、握手校验（配对码 / 协议版本 / 能力交集）、会话表、`HEARTBEAT` 保活、`STATS_REPORT` 解析、`QUALITY_REQUEST` 下发、媒体接收与重组、解码（H.264 与帧内无损双解码路径）、按需关键帧。
+- 发送端 `client`：发现接收端、握手、抓屏编码推流、画质响应、关键帧请求、统计上报、`REMOTE_INPUT` 投递。
+- 抓屏 `capture`：主屏 / 指定显示器 / 虚拟桌面任意矩形；RGBA8 帧结构；变化区域检测（`DiffState` / `DirtyRect`）。
+- 编码 `enc`：`VideoEncoder` 抽象 + openh264 实时 H.264（`H264Encoder`，速率上限 20 Mbps）+ 自研帧内无损（`IntraLosslessEncoder`，魔数 `RNI1`，42 字节头，关键帧 / 变化区 / 缩放位，lz4 与 zstd 两种压缩）；不可用时自动回退帧内无损。
+- 分片 `frag`：17 字节大端头，payload ≤ 1200，单帧上限 32 MB，容错乱序与丢片的重组器。
+- 控制面 `wire`：TCP 行分隔 JSON，`TCP_NODELAY`，200 ms 读超时，单行上限 4 MB。
+- 画质自适应 `quality`：延迟 / 丢包 / 编码耗时三路样本，升档需连续 6 个好样本（`DEFAULT_UP_NEED`），降档首个坏样本生效；阈值 140 ms / 25‰ / 22000 µs 与 60 ms / 4‰ / 9000 µs。
+- 事件 `event`：事件总线与 `CastEvent` / `DecodedFrame` / `BACKLOG_MAX` = 256。
+- 诊断 `net`：网卡清单、可投屏 IPv4、组播可用性、主机名与机器码（失败时派生）。
+- 热点 `hotspot`：Windows `netsh` 承载网络、macOS Internet Sharing、Linux `nmcli`，三平台能力探测与开关。
+
+### platform
+
+- 三平台实现齐备：显示器与 DPI、光标位置、剪贴板（文本 / 图片，单图上限 256 MB）、文件对话框（打开 / 多选 / 保存 + 过滤）、标准目录、开机自启、休眠抑制、系统字体目录与中文字体候选、本机标识（主机名 / 机器码 / 网卡地址 / CPU 数 / 内存 / 架构 / 系统名）、位图载体（`MAX_PIXELS` = 1 亿）、平台命令输出解析（纯函数，带单测）、未支持系统的兜底实现。
+
+### ui
+
+- egui 界面：工具栏（工具组 / 颜色盘 / 线宽 / 动作）、顶栏（无边框自绘窗口按钮）、页面栏（缩略图列表 / 拖拽排序 / 右键菜单）、投屏面板（状态 / 配对码与二维码 / 设备列表 / 画质 / 实时统计 / 离线热点 / 预览）、设置（语言 / 主题 / 数据目录 / 启动项 / 快捷键 / 关于）、右下角提示、图标（全矢量自绘、零外部图片）、主题令牌、中英双语文案、界面动作与状态。
+- 模块已在 `lib.rs` 全部声明并对外导出 `UiAction` / `UiOutput` / `Lang` / `UiState` / `UiCtx` / `MirrorPanelState` / `Theme` / `pairing_qr` 等；每帧由 app 构造 `UiCtx` 调 `UiState::show`，再执行返回的 `UiAction`。
+- 二维码为纯函数小工具（`pairing_content` / `pairing_qr` / `sort_devices`），渲染成 RGBA8 位图供 egui 贴。
+
+### app
+
+- 主程序入口 `crates/app/src/main.rs` 已落地：winit 事件循环、无边框窗口、GPU 画布 + egui 两趟渲染（画布趟与界面趟共用同一个 surface）、录制帧抓取、缩略图按需生成、配置读写、快捷键分发。
+- `core`：应用核心状态机，不依赖窗口系统与 GPU，只依赖 foundation / scene / cast / platform，因此工具交互、快捷键与投屏状态机可用单测覆盖。
+- `input`：输入事件抽象（指针 / 键盘 / 滚轮 / 修饰键）；`tools`：工具会话状态机 + 智能笔图形识别（`recognize_shape`）与吸附；`view`：视口控制（平移 / 缩放 / 适配页面 / 区域居中）。
+- `cast_bridge`：投屏桥接，懒启动——`CastBridge::new` 不绑端口、不建线程，只有用户点「开始投屏」才启动 `CastHost` / `CastClient`，并把手机会话状态压成界面消费的快照（含设备列表、统计、弱网降级提示）。
+- `config`：语言、主题、最近文件、窗口状态、投屏偏好持久化为一个小 JSON；`recorder`：录制为 PNG 序列 + 索引清单（带每帧时间戳），写盘在独立线程 `rnote-record`；`thumbs`：页面缩略图缓存，按需 + 限速（每帧最多生成一页，离当前页越近优先级越高）。
+
+### cli
+
+- `cli`：`rnote` 命令的接口定义（`cast-host` / `cast-client` / `convert` / `info` / `doctor`）。
+- **`crates/cli/src/main.rs` 目前仍是占位骨架**，五个子命令的实现是下一版第一优先级。
+
+### 工程
+
+- 工作区依赖统一锁在 `[workspace.dependencies]`，MSRV Rust 1.82，edition 2021。
+- release profile：`opt-level = 3`、`lto = "thin"`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；dev 下第三方依赖 `opt-level = 2`。
+- CI：三平台矩阵（ubuntu / macos / windows）跑 clippy（`-D warnings`）、测试与 release 构建；格式检查作为不阻塞的提示项。
+- Release：打 `v*` tag 触发，三平台各自打包（Windows `.zip` 含 `rustynote.exe` + `rnote.exe`，macOS / Linux `.tar.gz`）并上传 Release。
+- 构建脚本 `scripts/build.ps1`（Windows）与 `scripts/build.sh`（macOS / Linux）：`debug|release` 模式、独立 `CARGO_TARGET_DIR`（`target-<mode>` 或 `RUSTYNOTE_TARGET_DIR`）、产物收进 `dist/<os>-<arch>/`、失败非零退出、`-Help` / `--help` 打印用法。
+- 工程元文件：`README.md`、`LICENSE`（MIT）、`CONTRIBUTING.md`、`.gitignore`（含 `target*`、`target-*`、原软件逆向产物）、`.gitattributes`、`docs/architecture.md`、本文件。
+
+## 下一版计划
+
+按优先级排列，前四项阻塞端到端可用性。
+
+1. **实现 `rnote` 五个子命令**：`cast-host` / `cast-client` / `convert` / `info` / `doctor`（`rustynote` 图形入口已落地，命令行是唯一还空着的入口）。
+2. **投屏反向控制落地**：接收端已能把 `REMOTE_INPUT` 解析为 `CastEvent::RemoteInput`，应用侧目前只有 `allow_remote_input` 开关与转发分支，还需做坐标映射与系统输入注入（三平台各自实现），并尊重 `Capabilities.remote_input` 协商结果。
+3. **缩略图后台化**：现状是 `app::thumbs` 的按需限速缓存（每帧最多生成一页，主线程跑 CPU 软渲染），够用但仍占用主线程；目标是移到独立线程并保留同一套失效策略。
+4. **H.264 硬件编码**：Windows Media Foundation / NVENC、macOS VideoToolbox、Linux VAAPI，按 `Capabilities` 与探测结果优先选用，软编与帧内无损保留为回退。
+5. **音频通道**：`Capabilities.audio` 位已定义，需要采样抓取、编码（AAC 或 Opus）、独立分片流与时钟对齐。
+6. **录制回放**：`Capabilities.record` 位已定义，录制已落地为 PNG 序列 + 索引清单（`app::recorder`，独立写盘线程 `rnote-record`）；待做的是回放/合成（把索引清单里的时间戳合成视频，或在应用内按清单回放）。
+7. **AV1**：`Capabilities.video_av1` 位已定义，计划作为高压缩档的可选编码器，需先解决编码速度与三平台可用性。
+8. **mDNS 服务名**：`mdns-sd` 已是 cast 的依赖，计划在 UDP 广播之外补充 `_rustynote._udp` 服务名，便于跨网段与系统级发现。
+9. **多屏分别投屏**：`Capabilities.multi_display` 位已定义，需要每显示器一条媒体流与独立画质档。
+10. **iOS / Android 端**：协议已保留 `Mobile_Message` action、7xx 段学生端消息与 `orientation` / `SIZE_ORIENTATION_CHANGE` 字段，端上先做收流与反向控制。
+11. **场景增量同步**：`SCENE_DELTA(1004)` / `SCENE_DELTA_REPLY(1005)` / `SCENE_SNAPSHOT_REQUEST(1006)` / `SCENE_SNAPSHOT(1007)` / `LASER_TRACE(1008)` 已定义，用于离线协同批注与激光笔实时同步。
+12. **SDP / 候选交换的中继场景**：`StartMirrorRequest.offer` / `StartMirrorReply.answer` / `CandidateSet` / `IceConfig` 目前局域网直连留空，若要做跨子网中继再启用。
+13. **Wayland 抓屏加固**：目前 X11 走 xrandr、Wayland 退 sysfs 与合成器能力，需要覆盖主流合成器的端口协议差异。
+14. **性能基准**：把 `docs/architecture.md` 的预算表变成可复现的基准（启动、首帧、编码占用、撤销栈内存），并接进 CI 的定时任务。
+
+## 暂不做及理由
+
+| 项 | 理由 |
+| --- | --- |
+| 云课件 / 云端资源库 | 与本项目的核心承诺冲突：离线可用、零云依赖。任何云资源都会重新引入账号、网络与失效链路，并让「断网也能上课」这条退化为有条件成立 |
+| 账号体系 / 登录 | 没有云端状态需要归属；本地数据自持（`.rnote` + 本地资源目录）就够了。引入账号意味着隐私面、服务端运维与合规成本，收益接近于零 |
+| OCR 学科识别 / 智能组卷 | 需要模型权重与训练数据，体积与启动开销都会破坏启动预算；且准确率不足时的错误比没有该功能更糟。归类为独立产品而不是本工具的能力 |
+| 腾讯 TRTC / 第三方直播服务 | 与「全离线、局域网直连」的设计目标直接冲突；直播还需要公网带宽与厂商 SDK，会让三平台构建矩阵重新引入私有原生库 |
+| U 盾 / 硬件授权（加密狗、卡密） | 本项目 MIT 开源、无授权门槛。硬件授权只服务于商业授权模型，且要在三平台各自接驱动，与零依赖目标矛盾 |
+| 崩溃上报 / 遥测 | 与本项目的离线承诺冲突，任何上报都要联网、要有服务端、要处理隐私。排错改为本地日志与 `rnote doctor` 输出，由用户自行决定是否提供 |

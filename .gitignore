@@ -1,0 +1,32 @@
+# 编译产物：默认 target/，以及本项目为并行编译拆出的 target-* 独立目录
+/target*
+
+# 原软件（希沃白板 EasiNote）逆向取出的内容，体积大且含第三方二进制，版权不属于本仓库
+/extracted
+/decompiled
+/analysis
+/crack
+
+# 逆向工具链的本地副本，不随仓库分发
+/tools/bin
+/tools/ilspy
+/tools/dotnet
+
+# 课件写出时的临时文件（save() 先写 .rnote.tmp 再 rename）
+*.rnote.tmp
+
+# 本地验证产物：演示课件、导出结果、回环测试日志、构建输出目录
+/out
+/dist
+
+# Rust / 编辑器 / 系统垃圾
+**/*.rs.bk
+**/*.pdb
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 只保留可选的编辑器扩展推荐，其余 IDE 状态不入库
+/.vscode/*
+!/.vscode/extensions.json

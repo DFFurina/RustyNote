@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: ${{ matrix.os }} / package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装 Linux 系统依赖（wgpu / winit / xcap / openh264 需要）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libssl-dev libasound2-dev \
+            libudev-dev pkg-config libxcb1-dev libxcb-randr0-dev \
+            libxcb-shm0-dev libpipewire-0.3-dev libspa-0.2-dev nasm
+
+      - name: 缓存 cargo 与 target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-release-cargo-
+
+      - name: 构建 release
+        run: cargo build --release --workspace
+
+      - name: 打包（Windows · zip）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ github.ref_name }}"
+          $name = "rustynote-$ver-windows-x86_64"
+          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
+          Copy-Item "target/release/rustynote.exe" "dist/$name/"
+          Copy-Item "target/release/rnote.exe" "dist/$name/"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+
+      - name: 打包（macOS / Linux · tar.gz）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME}"
+          case "${RUNNER_OS}" in
+            macOS) os=macos ;;
+            Linux) os=linux ;;
+          esac
+          arch="$(uname -m)"
+          name="rustynote-${ver}-${os}-${arch}"
+          mkdir -p "dist/${name}"
+          cp target/release/rustynote "dist/${name}/"
+          cp target/release/rnote "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+
+      - name: 上传产物（zip）
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustynote-${{ runner.os }}
+          path: dist/*.zip
+
+      - name: 上传产物（tar.gz）
+        if: runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustynote-${{ runner.os }}
+          path: dist/*.tar.gz
+
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+          fail_on_unmatched_files: true
+          generate_release_notes: true

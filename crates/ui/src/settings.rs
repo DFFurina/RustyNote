@@ -1,0 +1,178 @@
+//! 设置窗口：语言、主题、数据目录、启动项、快捷键、关于。
+
+use egui::{RichText, Ui};
+
+use crate::action::{UiAction, UiOutput};
+use crate::i18n::{tool_label, tool_shortcut, Extra, Lang, TextKey};
+use crate::state::{UiCtx, UiState};
+use crate::theme::Theme;
+use crate::widgets;
+
+/// 画设置窗口。
+pub fn show(ctx: &egui::Context, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiState) {
+    let lang = p.lang;
+    let mut open = true;
+    egui::Window::new(lang.t(TextKey::Settings))
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .default_width(380.0)
+        .frame(widgets::card_frame(t))
+        .show(ctx, |ui| body(ui, t, p, out, st));
+    if !open {
+        st.settings_open = false;
+        out.push(UiAction::CloseSettings);
+    }
+}
+
+fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiState) {
+    let lang = p.lang;
+
+    // ---- 语言 ----
+    widgets::section(ui, t, lang.t(TextKey::Language));
+    ui.horizontal(|ui| {
+        for l in [Lang::Zh, Lang::En] {
+            if ui
+                .selectable_label(st.lang() == l, l.native_name())
+                .clicked()
+            {
+                st.set_lang(l);
+                out.push(UiAction::SetLang(l));
+            }
+        }
+    });
+
+    // ---- 主题 ----
+    widgets::section(ui, t, lang.t(TextKey::Theme));
+    ui.horizontal(|ui| {
+        for (dark, label) in [
+            (false, Extra::ThemeLight.text(lang)),
+            (true, Extra::ThemeDark.text(lang)),
+        ] {
+            if ui.selectable_label(p.theme_dark == dark, label).clicked() {
+                st.set_dark(dark);
+                out.push(UiAction::SetTheme(dark));
+            }
+        }
+    });
+
+    // ---- 数据目录 ----
+    widgets::section(ui, t, Extra::DataDir.text(lang));
+    ui.horizontal(|ui| {
+        let dir = st.data_dir.clone().unwrap_or_else(|| "-".to_string());
+        ui.label(
+            RichText::new(dir.clone())
+                .color(t.fg_dim)
+                .size(t.font_small)
+                .monospace(),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let tip = Extra::OpenDataDir.text(lang);
+            if ui.button(tip).clicked() {
+                // UiAction 无「打开目录」项：复制路径给用户自行打开。
+                ui.ctx().copy_text(dir.clone());
+            }
+        });
+    });
+
+    // ---- 启动项 ----
+    widgets::section(ui, t, Extra::StartOnBoot.text(lang));
+    let mut boot = st.start_on_boot;
+    if widgets::toggle(ui, t, &mut boot, Extra::StartOnBoot.text(lang)) {
+        // UiAction 无「开机启动」项：状态由 app 通过 `start_on_boot()` 读取并持久化。
+        st.start_on_boot = boot;
+    }
+
+    // ---- 快捷键 ----
+    widgets::section(ui, t, Extra::Shortcuts.text(lang));
+    egui::Grid::new("rn_shortcuts")
+        .num_columns(2)
+        .spacing(egui::Vec2::new(12.0, 2.0))
+        .show(ui, |ui| {
+            for (k, s) in shortlist(lang) {
+                ui.label(
+                    RichText::new(k)
+                        .color(t.fg_dim)
+                        .size(t.font_small)
+                        .monospace(),
+                );
+                ui.label(RichText::new(s).color(t.fg).size(t.font_small));
+                ui.end_row();
+            }
+        });
+    ui.add_space(t.gap);
+    // 工具单键快捷键。
+    egui::Grid::new("rn_tool_keys")
+        .num_columns(4)
+        .spacing(egui::Vec2::new(10.0, 2.0))
+        .show(ui, |ui| {
+            for (i, tool) in rustynote_foundation::Tool::ALL.iter().enumerate() {
+                ui.label(
+                    RichText::new(tool_shortcut(*tool))
+                        .color(t.fg_dim)
+                        .size(t.font_small)
+                        .monospace(),
+                );
+                ui.label(
+                    RichText::new(tool_label(lang, *tool))
+                        .color(t.fg)
+                        .size(t.font_small),
+                );
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+
+    // ---- 关于 ----
+    widgets::section(ui, t, lang.t(TextKey::About));
+    widgets::kv(ui, t, TextKey::Author.text(lang), "DFFurina");
+    widgets::kv(
+        ui,
+        t,
+        Extra::Version.text(lang),
+        rustynote_foundation::VERSION,
+    );
+    widgets::kv(
+        ui,
+        t,
+        Extra::Protocol.text(lang),
+        &format!("{}", rustynote_foundation::PROTOCOL_VERSION),
+    );
+    widgets::kv(
+        ui,
+        t,
+        Extra::Repo.text(lang),
+        "github.com/DFFurina/RustyNote",
+    );
+    widgets::kv(ui, t, "License", "MIT");
+    ui.add_space(t.gap);
+    if ui.button(lang.t(TextKey::Close)).clicked() {
+        st.settings_open = false;
+        out.push(UiAction::CloseSettings);
+    }
+}
+
+fn shortlist(lang: Lang) -> Vec<(&'static str, &'static str)> {
+    let t = |k: TextKey| k.text(lang);
+    vec![
+        ("Ctrl+N", t(TextKey::NewDeck)),
+        ("Ctrl+O", t(TextKey::OpenDeck)),
+        ("Ctrl+S", t(TextKey::SaveDeck)),
+        ("Ctrl+Z", t(TextKey::Undo)),
+        ("Ctrl+Y", t(TextKey::Redo)),
+        ("Ctrl+C", t(TextKey::Copy)),
+        ("Ctrl+V", t(TextKey::Paste)),
+        ("Ctrl+X", t(TextKey::Cut)),
+        ("Ctrl+A", t(TextKey::SelectAll)),
+        ("Del", t(TextKey::Delete)),
+        ("Ctrl+=", t(TextKey::ZoomIn)),
+        ("Ctrl+-", t(TextKey::ZoomOut)),
+        ("Ctrl+0", t(TextKey::ZoomReset)),
+        ("Ctrl+1", t(TextKey::FitPage)),
+        ("F5", t(TextKey::Present)),
+        ("F11", t(TextKey::Fullscreen)),
+        ("Ctrl+,", t(TextKey::Settings)),
+        ("Esc", t(TextKey::Close)),
+    ]
+}

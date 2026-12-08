@@ -1,0 +1,161 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/foundation",
+  "crates/scene",
+  "crates/render",
+  "crates/cast",
+  "crates/platform",
+  "crates/ui",
+  "crates/app",
+  "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+authors = ["DFFurina"]
+license = "MIT"
+repository = "https://github.com/DFFurina/RustyNote"
+homepage = "https://github.com/DFFurina/RustyNote"
+
+[workspace.dependencies]
+# ---- 内部 crate ----
+rustynote-foundation = { path = "crates/foundation" }
+rustynote-scene = { path = "crates/scene" }
+rustynote-render = { path = "crates/render" }
+rustynote-cast = { path = "crates/cast" }
+rustynote-platform = { path = "crates/platform" }
+rustynote-ui = { path = "crates/ui" }
+rustynote-app = { path = "crates/app" }
+
+# ---- 基础 ----
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+parking_lot = "0.12"
+once_cell = "1"
+num_cpus = "1"
+bytemuck = { version = "1", features = ["derive"] }
+
+# ---- 窗口 / 渲染 ----
+winit = "0.30"
+wgpu = "27"
+egui = "0.33"
+egui-wgpu = "0.33"
+egui-winit = "0.33"
+egui_extras = "0.33"
+raw-window-handle = "0.6"
+fontdb = "0.23"
+cosmic-text = "0.15"
+tiny-skia = "0.11"
+
+# ---- 存储 / 序列化 ----
+rusqlite = { version = "0.37", features = ["bundled"] }
+zstd = "0.13"
+lz4_flex = "0.11"
+flate2 = "1"
+zip = { version = "6", default-features = false, features = ["deflate"] }
+quick-xml = "0.38"
+sha2 = "0.10"
+base64 = "0.22"
+
+# ---- 网络 ----
+socket2 = "0.6"
+if-addrs = "0.14"
+netdev = "0.40"
+local-ip-address = "0.6"
+mdns-sd = "0.15"
+rand = "0.9"
+
+# ---- 多媒体 ----
+openh264 = "0.9"
+xcap = "0.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+png = "0.17"
+
+# ---- 系统集成 ----
+arboard = "3"
+rfd = "0.15"
+directories = "6"
+sysinfo = "0.35"
+hostname = "0.4"
+machine-uid = "0.5"
+qrcode = "0.14"
+
+# ---- Windows 平台 API ----
+[workspace.dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_HiDpi",
+  "Win32_System_Threading",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Com",
+  "Win32_System_SystemInformation",
+  "Win32_NetworkManagement_WiFi",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Devices_Display",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# 开发档：关掉调试信息与增量编译，大幅缩小 target 体积（构建机磁盘紧张），
+# 依赖只做轻度优化，避免每次 check 都重编一遍大依赖。
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = 0
+
+# ---------------------------------------------------------------------------
+# Lint 策略
+#
+# 下面这些 clippy 提示在本项目里属于**刻意的写法**，集中声明以免逐处 #[allow]：
+# * too_many_arguments  —— 渲染 / UI 的几何与绘制函数按参数展开更易读，抽结构体反而增加噪音
+# * field_reassign_with_default —— 需要按条件逐字段赋值时先生成默认值再改，比巨型字面量清楚
+# * needless_range_loop —— 数值算法（DCT / 量化 / 通道循环）用下标更贴近公式
+# * wrong_self_convention —— 坐标变换 `to_world(&self)` 与 `View` 是 Copy 的事实无关，语义上属于查询
+# * if_same_then_else / collapsible_if / len_zero / useless_vec / manual_div_ceil /
+#   unnecessary_cast / bool_assert_comparison / manual_let_else —— 纯风格
+# ---------------------------------------------------------------------------
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+field_reassign_with_default = "allow"
+needless_range_loop = "allow"
+wrong_self_convention = "allow"
+if_same_then_else = "allow"
+collapsible_if = "allow"
+len_zero = "allow"
+useless_vec = "allow"
+manual_div_ceil = "allow"
+unnecessary_cast = "allow"
+bool_assert_comparison = "allow"
+manual_let_else = "allow"
+ptr_arg = "allow"
+unnecessary_lazy_evaluations = "allow"
+needless_borrow = "allow"
+while_let_loop = "allow"
+empty_line_after_doc_comments = "allow"
+new_without_default = "allow"
+
+[workspace.lints.rust]
+# 反编译/协议常量里有一些刻意的非驼峰命名（如 SDP/ICE 字段），不强制
+non_snake_case = "allow"

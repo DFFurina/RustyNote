@@ -1,0 +1,38 @@
+[package]
+name = "rustynote-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "RustyNote 主程序：窗口事件循环、输入分发、工具会话、渲染与 UI 编排"
+
+[[bin]]
+name = "rustynote"
+path = "src/main.rs"
+
+[dependencies]
+rustynote-foundation = { workspace = true }
+rustynote-scene = { workspace = true }
+rustynote-render = { workspace = true }
+rustynote-cast = { workspace = true }
+rustynote-platform = { workspace = true }
+rustynote-ui = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
+raw-window-handle = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+anyhow = { workspace = true }
+parking_lot = { workspace = true }
+rfd = { workspace = true }
+arboard = { workspace = true }
+
+[lints]
+workspace = true

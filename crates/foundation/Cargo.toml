@@ -1,0 +1,16 @@
+[package]
+name = "rustynote-foundation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "RustyNote 基础类型：几何、颜色、白板元素模型、工具枚举、序列化协议"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

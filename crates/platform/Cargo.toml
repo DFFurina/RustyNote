@@ -1,0 +1,37 @@
+[package]
+name = "rustynote-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "RustyNote 平台抽象：显示器、DPI、剪贴板、文件对话框、热点控制、快捷键"
+
+[dependencies]
+rustynote-foundation = { workspace = true }
+log = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+sysinfo = { workspace = true }
+hostname = { workspace = true }
+machine-uid = { workspace = true }
+arboard = { workspace = true }
+rfd = { workspace = true }
+directories = { workspace = true }
+xcap = { workspace = true }
+image = { workspace = true }
+png = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+core-graphics = "0.24"
+
+[lints]
+workspace = true

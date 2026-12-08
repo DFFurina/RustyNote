@@ -1,0 +1,117 @@
+//! 界面输出：本帧产生的动作。
+
+use crate::i18n::Lang;
+use rustynote_foundation::{BackgroundStyle, QualityPreset, Rgba, ShapeKind, Tool};
+
+/// 界面产生的动作，app 层据此执行。
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiAction {
+    SetTool(Tool),
+    SetPenColor(Rgba),
+    SetPenWidth(f32),
+    SetShape(ShapeKind),
+    SetBackground(BackgroundStyle),
+    SetPageBackground(Rgba),
+    Undo,
+    Redo,
+    DeleteSelection,
+    SelectAll,
+    ClearPage,
+    ClearDeck,
+    AddPage,
+    DeletePage(usize),
+    DuplicatePage(usize),
+    GotoPage(usize),
+    MovePage(usize, usize),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FitPage,
+    ToggleFullscreen,
+    TogglePresent,
+    ToggleWhiteboard,
+    NewDeck,
+    OpenDeck,
+    SaveDeck,
+    SaveDeckAs,
+    ExportPng,
+    ExportPdf,
+    ImportFile,
+    CastStart,
+    CastStop,
+    /// device_id, pin
+    CastConnect(String, String),
+    CastSetQuality(QualityPreset),
+    CastToggleRemoteInput(bool),
+    CastToggleHotspot(bool),
+    CastRefreshDevices,
+    OpenSettings,
+    CloseSettings,
+    SetLang(Lang),
+    /// true = 深色
+    SetTheme(bool),
+    SetLangSwap,
+    ToggleBackground,
+    ImportImage,
+    Screenshot,
+    RecordStart,
+    RecordStop,
+    About,
+    Exit,
+    Copy,
+    Cut,
+    Paste,
+    Nothing,
+}
+
+/// 一帧界面输出。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UiOutput {
+    /// 本帧产生的全部动作，按产生顺序排列。
+    pub actions: Vec<UiAction>,
+    /// 指针落在界面控件上，app 不应把该事件继续喂给画布。
+    pub wants_pointer_capture: bool,
+    /// 指针形状由界面指定（app 用 `ctx.output().cursor_icon` 即可，这里冗余上报）。
+    pub cursor_changed: bool,
+    /// 标题栏拖动区被按下，app 应调用窗口拖动（如 `ViewportCommand::StartDrag`）。
+    pub wants_drag: bool,
+}
+
+impl UiOutput {
+    /// 取走动作（保留其余标记位）。
+    pub fn take(&mut self) -> Vec<UiAction> {
+        std::mem::take(&mut self.actions)
+    }
+
+    /// 取走全部输出（标记位复位）。
+    pub fn take_all(&mut self) -> UiOutput {
+        let out = UiOutput {
+            actions: std::mem::take(&mut self.actions),
+            wants_pointer_capture: self.wants_pointer_capture,
+            cursor_changed: self.cursor_changed,
+            wants_drag: self.wants_drag,
+        };
+        self.wants_pointer_capture = false;
+        self.cursor_changed = false;
+        self.wants_drag = false;
+        out
+    }
+
+    pub fn push(&mut self, a: UiAction) {
+        self.actions.push(a);
+    }
+
+    /// 只在不是 Nothing 时入队，避免噪声动作。
+    pub fn push_if(&mut self, a: UiAction) {
+        if a != UiAction::Nothing {
+            self.actions.push(a);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty()
+            && !self.wants_pointer_capture
+            && !self.cursor_changed
+            && !self.wants_drag
+    }
+}

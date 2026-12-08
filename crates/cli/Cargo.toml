@@ -1,0 +1,26 @@
+[package]
+name = "rustynote-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "RustyNote 命令行工具：格式转换、批量导出、无界面投屏收发、诊断"
+
+[[bin]]
+name = "rnote"
+path = "src/main.rs"
+
+[dependencies]
+rustynote-foundation = { workspace = true }
+rustynote-scene = { workspace = true }
+rustynote-cast = { workspace = true }
+rustynote-platform = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+
+[lints]
+workspace = true

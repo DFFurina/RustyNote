@@ -1,0 +1,23 @@
+[package]
+name = "rustynote-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "RustyNote 渲染层：wgpu 笔迹/图形/文字绘制，字形缓存，软渲染回退"
+
+[dependencies]
+rustynote-foundation = { workspace = true }
+rustynote-scene = { workspace = true }
+log = { workspace = true }
+bytemuck = { workspace = true }
+wgpu = { workspace = true }
+fontdb = { workspace = true }
+cosmic-text = { workspace = true }
+tiny-skia = { workspace = true }
+image = { workspace = true }
+
+[lints]
+workspace = true
