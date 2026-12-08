@@ -60,8 +60,8 @@
 
 ### cli
 
-- `cli`：`rnote` 命令的接口定义（`cast-host` / `cast-client` / `convert` / `info` / `doctor`）。
-- **`crates/cli/src/main.rs` 目前仍是占位骨架**，五个子命令的实现是下一版第一优先级。
+- `rnote` 已实现 8 个子命令：`doctor`（环境/网络/字体/热点诊断）、`demo`（生成覆盖全部元素类型的演示课件）、`info`（只读课件清单）、`export`（每页 PNG + 整本 PDF）、`to-png`、`cast-host`（无界面接收端）、`cast-client`（无界面发送端，`--first` 连第一台、`--source test` 用合成测试图）、`hotspot`（离线热点开关）。
+- 全部命令已在本地实跑并通过，输出见 [verification.md](verification.md)。尚未做的是：`--json` 结构化输出、批量转换目录、以及把 `convert`（原软件的课件格式）独立成子命令。
 
 ### 工程
 
