@@ -70,7 +70,8 @@ Finished `dev` profile
 
 ## 代码风格
 
-- 提交前跑 `cargo fmt --all`；CI 里的 `cargo fmt --all -- --check` 是**预期先失败的提示项**（当前代码尚未全量 rustfmt），但新改动的文件不应再增加格式噪声。
+- 提交前跑 `cargo fmt --all`；CI 里的 `cargo fmt --all -- --check` 是**硬校验**，会因格式差异直接失败。
+- 工作区清单保持干净：`Cargo.toml` 里不要留没人用的依赖，`cargo` 会报 `unused workspace dependency`。
 - `cargo clippy --workspace --all-targets -- -D warnings` 必须零警告。
 - 模块划分按**文件 / 包**层面（`utils`、`functions` 分文件），单个函数不要拆碎，不要为两行代码造抽象层或新类型。
 - 命名偏短：`tot`、`tgt_w`、`curr`、`cnt`、`stCol` 这类缩写可用；循环变量 `i` / `j` / `idx`；参数 `bin` / `w` / `h`。

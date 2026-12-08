@@ -73,36 +73,47 @@ powershell -File scripts/build.ps1 -Mode release   # Windows（PowerShell 7+ 可
 bash scripts/build.sh release                      # macOS / Linux
 ```
 
-命令行工具 `rnote`（`crates/cli`，无界面场景：服务器端投屏收发、批量转换、诊断）：
+命令行工具 `rnote`（`crates/cli`，无界面场景：服务器端投屏收发、批量导出、环境诊断）：
 
 | 命令 | 用途 | 主要参数 |
 | --- | --- | --- |
-| `rnote cast-host` | 作为接收端起一个无界面投屏服务（广播自身、校验配对码、收媒体并解码） | `--port 47110`、`--media-port 47111`、`--pin <4位>`、`--quality high`、`--no-pin` |
-| `rnote cast-client` | 作为被投屏端连到接收端并推流 | `--host <IP或设备名>`、`--pin <配对码>`、`--display <id>`、`--region x,y,w,h`、`--quality ultra` |
-| `rnote convert <in> <out>` | 课件与位图转换 / 导出（`.rnote` -> `.pdf` / `.png`） | `--scale 2.0`、`--dpi 96`、`--page <n>`、`--crop-content`、`--transparent-bg`、`--jpeg-quality 85` |
-| `rnote info <file.rnote>` | 打开前打印清单：格式版本、页数、元素数、资源数、标题、作者、deck 校验值 | `--json` |
-| `rnote doctor` | 打印网络与平台诊断：网卡清单、可投屏 IPv4、组播可用性、热点能力、显示器枚举、DPI、字体目录 | `--json` |
+| `rnote doctor` | 打印环境与网络诊断：系统/机器码/本机 IP、显示器枚举、投屏端口、组播可用性、热点能力、中文字体、编码能力 | 无 |
+| `rnote demo [out.rnote]` | 生成一个覆盖各类元素的演示课件，用于验证渲染与导出链路 | 输出路径（默认 `demo.rnote`） |
+| `rnote info <file.rnote>` | 只读清单：格式版本、页数、元素数、资源数、标题、作者、deck 校验值 | 无 |
+| `rnote export <file.rnote> <dir>` | 导出每页 PNG 与整本 PDF（PDF 内嵌自研 JPEG） | 输出目录 |
+| `rnote to-png <file.rnote> <out.png>` | 只导出第一页 PNG | 输出文件 |
+| `rnote cast-host` | 作为接收端起一个无界面投屏服务（广播自身、校验配对码、收媒体并解码） | `--no-pin`、`--quality <档>`、`--seconds N` |
+| `rnote cast-client <设备ID\|--first>` | 作为发送端投屏到指定设备；`--first` 连第一台发现到的设备 | `--pin <配对码>`、`--quality <档>`、`--seconds N`、`--source test` |
+| `rnote hotspot <on\|off\|status>` | 离线热点开关（Windows netsh / macOS 共享 / Linux nmcli） | `--ssid S`、`--pass P` |
 
 ```bash
-# 例：接收端待机，5 秒后由另一台设备连上投屏
-rnote cast-host --pin 8421 --quality high
-
-# 例：把课件导成 PDF（96 DPI，85 质量 JPEG 内嵌）
-rnote convert lesson.rnote lesson.pdf --dpi 96 --jpeg-quality 85
-
-# 例：先确认网络是否支持组播，再决定要不要开热点
+# 例：先确认网络是否支持组播、热点是否可用
 rnote doctor
+
+# 例：生成演示课件并导出
+rnote demo out/demo.rnote
+rnote export out/demo.rnote out/exp        # out/exp/demo-p001.png … out/exp/demo.pdf
+
+# 例：接收端待机，另一台设备用配对码连上投屏（两个进程，全离线）
+rnote cast-host --quality high --seconds 40
+rnote cast-client --first --pin <上一条打印的配对码> --seconds 15 --source test
 ```
+
+`--source test` 用内置合成测试图代替抓屏，因此在没有桌面会话的机器（CI、无人值守主机）上也能验证整条媒体链路。两进程回环的实测数据见 [docs/verification.md](docs/verification.md)。
+
+`cargo fmt --all -- --check` 已全量通过，CI 里是硬校验项（见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
 
 实现状态（2026-12-08 核对）：`crates/app` 的 `rustynote` 入口与 `crates/cli` 的 `rnote` 入口都已落地，上表命令全部可用，并已在本地逐条跑通（演示课件生成 / 导出 PNG+PDF / 两进程离线投屏回环 / 冷启动计时），实测数据见 [docs/verification.md](docs/verification.md)；后续计划见 [docs/roadmap.md](docs/roadmap.md)。
 
-首次跑记得先格式化：
+提交前本地跑一遍：
 
 ```bash
 cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-`cargo fmt --all -- --check` 目前尚未全量通过，CI 里这一项是**预期先失败**的提示项（不阻塞构建与测试），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+CI 里这三项都是硬校验（零警告、全绿），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 三平台说明
 
@@ -227,10 +238,11 @@ cargo fmt --all
 
 ## 已知问题 / Roadmap
 
-- `cargo fmt --all -- --check` 尚未全量通过，提交前请先执行 `cargo fmt --all`；CI 中该项为不阻塞的提示项。
-- `crates/cli` 的 `rnote` 入口当前仍是占位骨架，上面那五个子命令的行为已定、实现待接线；`crates/app` 的 `rustynote` 入口已落地（窗口与两趟渲染、工具会话、投屏桥接、录制、缩略图缓存）。
+- 屏幕抓取依赖真实桌面会话：在无交互桌面的环境（服务会话、CI）里会报 `句柄无效 (0x80070006)`，此时可用 `--source test` 的合成测试图验证媒体链路。
 - 反向控制事件在接收端已解析为 `CastEvent::RemoteInput`，应用侧目前只有 `allow_remote_input` 开关与转发分支，注入本地系统输入的动作尚未接线。
+- macOS / Linux 目前只有 API 级核对与 CI 编译测试，热点开启与真实抓屏未在真机验证（清单见 [docs/verification.md](docs/verification.md) 第 6 节）。
 - 音频通道、mDNS 服务名、多显示器分别投屏等能力位已在协议中定义并保留，尚未全部接线；录制目前是 PNG 序列 + 索引清单，不是 MP4。
+- 渲染层文字在放大视图下按世界字号栅格化（放大是插值），导出时才按倍率重新排版；若要求放大后也锐利，需把 `view.scale` 并入字形缓存键（会显著增大缓存）。
 
 完整三档清单（已具备 / 下一版计划 / 暂不做及理由）见 [docs/roadmap.md](docs/roadmap.md)。
 
