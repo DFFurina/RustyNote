@@ -55,7 +55,7 @@ An offline-first interactive whiteboard and screen-casting tool for Windows, mac
 - 三平台：Windows、macOS、Linux 同一套 crate 边界，CI 三平台矩阵编译 + 测试。
 - 离线：不引入任何外部服务，没有云信令、没有遥测、没有账号；热点场景只需两台设备处于同一链路。
 - 启动速度与流畅度是硬指标：release 构建开 LTO 与单 codegen unit（见 `Cargo.toml`），渲染走 wgpu 增量批次，导出与缩略图走 CPU 软渲染，不阻塞窗口。
-- 实测（Windows 10 / D3D12 WARP 软件光栅化 / 8 核）：冷启动到首帧 **225–246 ms**（窗口与 GPU 就绪 192 ms）；两进程离线投屏回环一次会话收到 **206 帧** 1280×720。完整数据与复现命令见 [docs/verification.md](docs/verification.md)。
+- 实测（Windows 10 / D3D12 WARP 软件光栅化 / 8 核）：冷启动到首帧 **229–274 ms**（5 次取样，窗口与 GPU 就绪 205–244 ms）；两进程离线投屏回环一次会话收到 **207 帧** 1280×720；418 个测试在 Windows / macOS / Linux 三个平台全绿。完整数据与复现命令见 [docs/verification.md](docs/verification.md)。
 
 ## 快速开始
 

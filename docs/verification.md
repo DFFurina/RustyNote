@@ -86,23 +86,35 @@ cargo test --workspace
 
 ```powershell
 $env:RUSTYNOTE_LOG='info'
-D:\RustyNote\target\release\rustynote.exe --open out\demo.rnote
+python tools\bench_startup.py        # 连跑 5 次取样，自带中位数
 ```
 
-日志实测：
+单次日志形态：
 
 ```text
 INFO  rustynote] 使用适配器：Microsoft Basic Render Driver
-INFO  rustynote] 窗口与 GPU 就绪，用时 192.5491ms
-INFO  rustynote] 首帧上屏，启动总耗时 224.5458ms
+INFO  rustynote] 窗口与 GPU 就绪，用时 210.1120ms
+INFO  rustynote] 首帧上屏，启动总耗时 252.6498ms
 ```
 
-| 指标 | 实测 |
-| --- | --- |
-| 进程启动 → 窗口 + GPU + egui 就绪 | **192 ms** |
-| 进程启动 → 首帧上屏（含打开 3 页课件） | **225 – 246 ms** |
+5 次取样（每次都启动新进程并 `--open` 一个 3 页课件）：
 
-这是在**软件光栅化器**上的数字。真机有独显/集显时不会更慢。
+| 次数 | 窗口 + GPU + egui 就绪 | 首帧上屏 |
+| --- | --- | --- |
+| 1 | 210 ms | 253 ms |
+| 2 | 205 ms | 229 ms |
+| 3 | 224 ms | 251 ms |
+| 4 | 223 ms | 251 ms |
+| 5 | 244 ms | 274 ms |
+
+| 指标 | 最小 / 中位 / 最大 |
+| --- | --- |
+| 进程启动 → 窗口 + GPU + egui 就绪 | 205 / 223 / 244 ms |
+| 进程启动 → 首帧上屏（含打开课件） | **229 / 251 / 274 ms** |
+
+注意：这是``软件光栅化器``（D3D12 WARP）上的数字，真机有独显/集显时不会更慢。
+刚跑完 release 构建、页缓存全冷时见过 523 ms 的单次离群值，故以 5 次取样为准。
+
 对照原软件：启动链路是多进程（`swenlauncher` → `EasiNote.exe` → `Mirror.exe` → CEF），
 分析结论见 `docs/analysis/04-启动与性能剖析.md`。
 
@@ -274,7 +286,8 @@ CPU             8 核
 | 脚本 | 用途 |
 | --- | --- |
 | `tools/test_loopback.py` | 两进程离线投屏回环，自动读配对码，产出 `out/loopback_result.txt` |
-| `tools/test_gui_startup.py` | 冷启动计时，产出 `out/gui.err` |
+| `tools/bench_startup.py` | 冷启动采样 5 次，打印最小值/中位数/最大值 |
+| `tools/test_gui_startup.py` | 冷启动单次计时，产出 `out/gui.err` |
 | `tools/check_encoding.py` | 全仓编码体检（非法 UTF-8 / GBK 往返乱码 / 丢字节） |
 | `tools/check_staged.py` | 提交前检查（大文件、被忽略目录泄漏） |
 | `tools/verify_remote.py` | 校验 GitHub 远端提交、作者、文件树 |
