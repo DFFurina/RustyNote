@@ -126,11 +126,11 @@ pub fn open_multicast_socket(port: u16) -> Result<UdpSocket, CastError> {
     use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    // SO_REUSEADDR 就够了：它允许在组播地址上重复 bind，
+    // 也是「同一台机器起多个进程做回环测试」能跑通的原因。
+    // 不再尝试 SO_REUSEPORT —— socket2 0.6 没有暴露 set_reuse_port，
+    // 只有 Windows 走 cfg 分支才编译不到那句，非 Windows 会直接报错。
     s.set_reuse_address(true)?;
-    #[cfg(unix)]
-    {
-        s.set_reuse_port(true)?;
-    }
     s.set_broadcast(true)?;
     let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
     s.bind(&SockAddr::from(bind_addr))?;

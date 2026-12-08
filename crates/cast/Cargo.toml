@@ -26,7 +26,6 @@ machine-uid = { workspace = true }
 xcap = { workspace = true }
 openh264 = { workspace = true }
 uuid = { workspace = true }
-sysinfo = { workspace = true }
 
 [lints]
 workspace = true
