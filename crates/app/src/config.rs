@@ -346,6 +346,13 @@ mod tests {
     fn config_path_is_absolute() {
         let p = Config::path();
         assert!(p.is_absolute());
-        assert!(p.to_string_lossy().contains("RustyNote"));
+        // 目录名按平台惯例：Windows / macOS 用 RustyNote，Linux 用小写 rustynote。
+        // 这里比小写形式，别把某个平台的命名习惯写死进断言。
+        assert!(
+            p.to_string_lossy().to_lowercase().contains("rustynote"),
+            "配置路径应落在应用自己的目录下，实际 {p:?}"
+        );
+        assert!(p.starts_with(rustynote_platform::config_dir()));
+        assert_eq!(p.file_name().and_then(|s| s.to_str()), Some("config.json"));
     }
 }
