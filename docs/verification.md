@@ -48,6 +48,40 @@ cargo test --workspace
 | app | 95 |
 | cli | 0（靠集成脚本覆盖） |
 
+### 1.1 CI 三平台矩阵
+
+`.github/workflows/ci.yml` 在 ubuntu / macos / windows 三个 runner 上跑
+「fmt 硬校验 → clippy `-D warnings` → 全量测试 → release 构建」。
+它同时是本项目**唯一能验证 mac/linux 真实编译**的手段：本地只有 Windows，
+跨平台 `cargo check` 会在 `khronos-egl` / `wayland-sys` 的 build.rs 处
+卡住（那些脚本要用 Linux 的系统库）。
+
+这条流水线抓到的问题（全部已修，记录在此备查）：
+
+| 现象 | 根因 | 修法 |
+| --- | --- | --- |
+| `khronos-egl` build.rs 退出 101 | apt 缺 EGL 开发包 | 清单加 `libegl1-mesa-dev` 等 |
+| `E: Unable to locate package libwayland-egl1-mesa-dev` | 包名在当前 Ubuntu 版本不存在 | 去掉，可选包单独一条并允许失败 |
+| `rust-lld: unable to find library -lgbm` | 链接期缺 Mesa GBM | 清单加 `libgbm-dev` / `libdrm-dev` |
+| `error[E0609]: no field data on spa_pod_builder` | xcap 0.7 锁死 pipewire 0.8，与新版 libspa 头文件不匹配 | 升到 xcap 0.9（pipewire 0.10） |
+| `no method named set_reuse_port` | socket2 0.6 不提供该方法，且调用写在 `#[cfg(unix)]` 里，Windows 编译不到所以本地没暴露 | 删掉该调用（`SO_REUSEADDR` 已足够） |
+| `config_path_is_absolute` 断言失败 | 断言把 Windows 的目录名 `RustyNote` 写死，Linux 用小写 `rustynote` | 改为大小写无关，并比对平台层 `config_dir()` |
+| `measure_latin_and_cjk` 断言失败 | 断言「中文一定比拉丁宽」，各平台回退字体度量不同 | 改为校验正宽度、全角下限与换行行为 |
+
+`libspa` / `set_reuse_port` 这两个是典型陷阱：出错代码都在 `#[cfg(unix)]` 或
+非 Windows 分支里，本机 Windows 永远编译不到，只有 CI 能发现。
+
+最终结果（run `48064009161`，commit `dadf3c93`）：
+
+| runner | 结论 | 耗时 | 通过步骤 |
+| --- | --- | --- | --- |
+| ubuntu-latest | success | 10.4 min | 格式 / clippy / 测试 / release 构建 |
+| macos-latest | success | 3.0 min | 格式 / clippy / 测试 / release 构建 |
+| windows-latest | success | 3.5 min | 格式 / clippy / 测试 / release 构建 |
+
+即：三平台的**编译、零警告 clippy、418 个测试、release 构建**都已真实跑通，
+不再只是"本机能编"。
+
 ## 2. 冷启动
 
 ```powershell
@@ -212,19 +246,28 @@ CPU             8 核
   ...
 ```
 
-## 6. 未在真机验证的部分
+## 6. 尚未在真机验证的部分
 
-以下仅为静态审核（API 签名核对 + 语法校验），需要在对应平台的 CI 上跑一次真实编译：
+下面的项**没有**被真机交互式验证过，不要当成已完成：
 
-| 项 | 现状 | 风险 |
+| 项 | 现状 | 说明 |
 | --- | --- | --- |
-| macOS 编译与运行 | 未编译 | core-graphics 调用签名 |
-| Linux 编译与运行 | 未编译 | `libc::getifaddrs`、pipewire/xcb 链接 |
-| 真实屏幕抓取 | 未验证 | 本会话无桌面；代码路径与 `rnote doctor` 枚举一致 |
-| 热点开启/关闭 | 未验证 | 需要管理员权限与无线网卡 AP 模式 |
-| 硬件编码 | 未验证 | 当前只有 openh264 软编与自研帧内无损 |
-| 反向控制注入到真实系统 | 未验证 | 协议与队列已实现，未接系统输入注入 |
-| GPU 渲染管线 | 用 `#[ignore]` 用例在 WARP 上跑通 | 真实显卡的驱动差异 |
+| macOS / Linux 的编译与测试 | **已由 CI 验证**（见 §1.1） | 三平台 runner 上格式、clippy、418 测试、release 构建全绿 |
+| macOS / Linux 的**运行期行为** | 未验证 | 没有真机，只验证了能编译、测试通过；窗口、输入、字体渲染需实机确认 |
+| 真实屏幕抓取 | 未验证 | 本会话无交互桌面（DXGI 句柄无效）；代码路径与 `rnote doctor` 的显示器枚举一致，媒体链路用 `--source test` 验证 |
+| 热点开启/关闭 | 未验证 | 需要管理员权限与支持 AP 模式的无线网卡；`rnote hotspot status` 只读了能力位 |
+| 硬件编码 | 未验证 | 当前只有 openh264 软编与自研帧内无损，未接 NVENC/QSV/VideoToolbox |
+| 反向控制注入到真实系统 | 未验证 | 协议解析与事件队列已实现并有测试，未接系统输入注入 |
+| GPU 渲染管线 | WARP 上用 `#[ignore]` 用例跑通 | 软件光栅化通过；真实显卡/驱动差异未覆盖 |
+| 录制产物可播放性 | 未验证 | 产出的是 PNG 序列 + 索引清单，未做 MP4 合成 |
+| 与原软件的课件互转 | 未实现 | 原软件用 `Cvte.Storage` 复合文档，本项目用自己的 `.rnote`；分析见 `docs/analysis/05` |
+
+### 6.1 本机的其它环境事实
+
+- 无交互式桌面会话，所以任何依赖桌面 API 的路径（DXGI 抓屏、GDI、系统输入注入）都无法在本地实测。
+- GPU 适配器是 `Microsoft Basic Render Driver`（D3D12 WARP 软件光栅化），所以渲染性能数字不代表真实显卡。
+- 磁盘：构建缓存已放到 `D:\RustyNote\target`（不占系统盘）；`.git` 约 0.8 MB。
+
 
 ## 7. 复现脚本清单
 
@@ -235,4 +278,5 @@ CPU             8 核
 | `tools/check_encoding.py` | 全仓编码体检（非法 UTF-8 / GBK 往返乱码 / 丢字节） |
 | `tools/check_staged.py` | 提交前检查（大文件、被忽略目录泄漏） |
 | `tools/verify_remote.py` | 校验 GitHub 远端提交、作者、文件树 |
+| `tools/ci_log.py` | 取 CI 失败作业日志并提取错误上下文（`python tools/ci_log.py [run-id] [平台]`） |
 | `tools/asm_meta.py` / `meta_report.py` / `us_extract.py` | 原软件程序集元数据与字符串提取（分析用） |
