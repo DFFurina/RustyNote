@@ -54,7 +54,8 @@ jobs:
             libxi-dev libxcursor-dev libssl-dev libasound2-dev \
             libudev-dev pkg-config libxcb1-dev libxcb-randr0-dev \
             libxcb-shm0-dev libpipewire-0.3-dev libspa-0.2-dev nasm \
-            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev \
+            libgbm-dev libdrm-dev
           # 这两个包名在不同 Ubuntu 版本间改过，缺了也不影响构建，故允许失败
           sudo apt-get install -y libwayland-egl-backend-dev || echo "libwayland-egl-backend-dev 不可用，跳过"
 

@@ -9,9 +9,7 @@ repository.workspace = true
 description = "RustyNote 平台抽象：显示器、DPI、剪贴板、文件对话框、热点控制、快捷键"
 
 [dependencies]
-rustynote-foundation = { workspace = true }
 log = { workspace = true }
-anyhow = { workspace = true }
 serde = { workspace = true }
 sysinfo = { workspace = true }
 hostname = { workspace = true }

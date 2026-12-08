@@ -10,7 +10,6 @@ description = "RustyNote 界面层：egui 工具栏、页面缩略图、投屏�
 
 [dependencies]
 rustynote-foundation = { workspace = true }
-rustynote-scene = { workspace = true }
 rustynote-cast = { workspace = true }
 rustynote-platform = { workspace = true }
 egui = { workspace = true }

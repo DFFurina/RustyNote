@@ -19,8 +19,6 @@ zstd = { workspace = true }
 flate2 = { workspace = true }
 zip = { workspace = true }
 sha2 = { workspace = true }
-base64 = { workspace = true }
-directories = { workspace = true }
 png = { workspace = true }
 tiny-skia = { workspace = true }
 image = { workspace = true }

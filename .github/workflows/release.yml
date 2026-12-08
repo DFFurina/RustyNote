@@ -37,7 +37,8 @@ jobs:
             libxi-dev libxcursor-dev libssl-dev libasound2-dev \
             libudev-dev pkg-config libxcb1-dev libxcb-randr0-dev \
             libxcb-shm0-dev libpipewire-0.3-dev libspa-0.2-dev nasm \
-            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev \
+            libgbm-dev libdrm-dev
           sudo apt-get install -y libwayland-egl-backend-dev || echo "libwayland-egl-backend-dev 不可用，跳过"
 
       - name: 缓存 cargo 与 target
