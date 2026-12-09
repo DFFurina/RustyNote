@@ -378,7 +378,7 @@ mod tests {
         let lower = json.to_ascii_lowercase();
         let at = lower.find("documentversion");
         let after = at.map(|i| &json[i + "documentversion".len()..]);
-        let taken = after.map(|s| take_value(s));
+        let taken = after.map(take_value);
         assert_eq!(
             pick_document_version(json).as_deref(),
             Some("4.5.6"),
