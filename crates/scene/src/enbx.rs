@@ -370,10 +370,19 @@ mod tests {
             pick_document_version(r#"<Doc DocumentVersion="1.2.3"/>"#).as_deref(),
             Some("1.2.3")
         );
-        // JSON 形式（源码里两个特性并存，所以两种都要认）
+        // JSON 形式（源码里 `DocumentVersion` 同时挂 [JsonProperty] 与
+        // [SaveInfoMember]，所以两种载体都要认）。
+        // 这个 case 在 CI 上曾失败而我手工推演认为应当通过，所以断言里带上中间量：
+        // 下次失败时日志会直接给出 at / after / take 的真实取值。
+        let json = r#"{"DocumentVersion":"4.5.6"}"#;
+        let lower = json.to_ascii_lowercase();
+        let at = lower.find("documentversion");
+        let after = at.map(|i| &json[i + "documentversion".len()..]);
+        let taken = after.map(|s| take_value(s));
         assert_eq!(
-            pick_document_version(r#"{"DocumentVersion":"4.5.6"}"#).as_deref(),
-            Some("4.5.6")
+            pick_document_version(json).as_deref(),
+            Some("4.5.6"),
+            "json={json:?} at={at:?} after={after:?} taken={taken:?}"
         );
         // 元素形式
         assert_eq!(
