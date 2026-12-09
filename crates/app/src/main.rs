@@ -203,6 +203,10 @@ impl FpsMeter {
 // 任一断言失败即退出码 1。CI 上配 xvfb 跑。
 // ---------------------------------------------------------------------------
 
+/// 自测整体超时（秒）。CI 上软件渲染可能偏慢，给足余量，
+/// 但必须有上限——否则一个环节卡住会把 workflow 挂到超时。
+const SMOKE_TIMEOUT_SECS: u64 = 120;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SmokeStage {
     /// 等第一帧出来，好拿到画布区域
@@ -231,6 +235,8 @@ struct Smoke {
     snap: Vec<(&'static str, usize, usize)>,
     lines: Vec<String>,
     failed: u32,
+    /// 起始时刻，用于超时兜底
+    start_at: std::time::Instant,
 }
 
 impl Smoke {
@@ -245,6 +251,7 @@ impl Smoke {
             snap: Vec::new(),
             lines: Vec::new(),
             failed: 0,
+            start_at: std::time::Instant::now(),
         }
     }
 
@@ -1281,9 +1288,41 @@ impl ApplicationHandler for App {
 impl App {
     /// 推进自测脚本一步。每步之后都请求重绘，否则 `ControlFlow::Wait` 会睡住。
     fn drive_smoke(&mut self, el: &ActiveEventLoop) {
+        // 超时兜底：任何环节卡住都必须给出结论，不能让 CI 挂到天荒地老。
+        // （第一版踩过：脚本跑完那一支只改了 stage 却没请求重绘，进程睡死不退出。）
+        let elapsed = self
+            .smoke
+            .as_ref()
+            .map(|s| s.start_at.elapsed().as_secs())
+            .unwrap_or(0);
+        if elapsed > SMOKE_TIMEOUT_SECS {
+            if let Some(sm) = self.smoke.as_mut() {
+                let stage = match sm.stage {
+                    SmokeStage::Wait => "等待首帧布局",
+                    SmokeStage::Feed => "执行脚本",
+                    SmokeStage::Done => "结算",
+                };
+                sm.check(
+                    &format!("自测在 {SMOKE_TIMEOUT_SECS} 秒内完成"),
+                    false,
+                    format!(
+                        "超时（{elapsed}s），卡在「{stage}」，已执行 {}/{} 步",
+                        sm.idx,
+                        sm.ops.len()
+                    ),
+                );
+            }
+            self.finish_smoke(el);
+            return;
+        }
+
         let wid = match &self.window {
             Some(w) => w.id(),
-            None => return,
+            None => {
+                // 窗口还没建起来（比如软件渲染下初始化很慢）：等下一轮，
+                // 超时兜底会拦住无限等待
+                return;
+            }
         };
         let stage = match self.smoke.as_ref() {
             Some(s) => s.stage,
@@ -1342,9 +1381,10 @@ impl App {
                         }
                     }
                     None => {
-                        if let Some(sm) = self.smoke.as_mut() {
-                            sm.stage = SmokeStage::Done;
-                        }
+                        // 脚本执行完：直接结算。**不要**只改 stage 就返回——
+                        // 那样没有人再请求重绘，事件循环会一直睡。
+                        println!("smoke: 脚本执行完毕，进入结算");
+                        self.finish_smoke(el);
                     }
                 }
             }

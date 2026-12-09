@@ -22,6 +22,9 @@ jobs:
   smoke:
     name: ${{ matrix.os }} / gui smoke
     runs-on: ${{ matrix.os }}
+    # 兜底：自测自身有 120 秒超时，这里再给作业级上限，
+    # 避免任何意外把 workflow 吊到 6 小时默认上限
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
