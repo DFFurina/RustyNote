@@ -1076,7 +1076,7 @@ impl Scene {
     /// 锁定 / 解锁选中元素：全锁则解锁，否则锁定。
     ///
     /// 锁定后元素仍在选区里（可以再按一次解锁），但拖动、删除、擦除、框选都会跳过它。
-    /// 返回被改动的元素个数；锁定状态不进撤销历史。
+    /// 返回被改动的元素个数；整批当一步撤销。
     pub fn toggle_lock_selection(&mut self) -> usize {
         let ids: Vec<String> = self.selection.ids().to_vec();
         if ids.is_empty() {
@@ -1102,7 +1102,7 @@ impl Scene {
             return None;
         }
         let page = self.current_page();
-        let mut kids: Vec<Element> = page
+        let kids: Vec<Element> = page
             .elements
             .iter()
             .filter(|e| ids.iter().any(|i| i == e.id().as_str()))
@@ -1132,13 +1132,26 @@ impl Scene {
         );
         g.meta.id = Id::new();
         let gid = g.id().as_str().to_string();
-        self.delete_elements(&ids);
-        self.push_layer_elements(vec![g]);
+        // 删原元素 + 放组合必须在同一次改动里，否则撤销要按两次
+        self.with_page_change(|page, b| {
+            let mut i = 0;
+            while i < page.elements.len() {
+                if ids.iter().any(|x| x == page.elements[i].id().as_str()) {
+                    let old = page.elements.remove(i);
+                    b.removed(&old);
+                } else {
+                    i += 1;
+                }
+            }
+            b.added(&g);
+            page.elements.push(g.clone());
+            page.elements.sort_by_key(|e| e.meta.z);
+        });
         self.select(vec![gid]);
         Some(rect)
     }
 
-    /// 拆开选中的组合，子元素按原层级回到页面；返回恢复的元素个数。
+    /// 拆开选中的组合，子元素原地展开；返回恢复的元素个数。
     pub fn ungroup_selection(&mut self) -> usize {
         let ids: Vec<String> = self.selection.ids().to_vec();
         if ids.is_empty() {
@@ -1162,30 +1175,98 @@ impl Scene {
             if let ElementBody::Group(gi) = &g.body {
                 for (k, c) in gi.children.iter().enumerate() {
                     let mut c = c.clone();
+                    // 子元素从组合自己的层级往上摞，拆开后原地展开、不跟别的元素叠在一起
                     c.meta.z = g.meta.z + k as i32;
                     kids.push(c);
                 }
             }
         }
         let n = kids.len();
+        if n == 0 {
+            return 0;
+        }
         let back: Vec<String> = kids.iter().map(|e| e.id().as_str().to_string()).collect();
-        self.delete_elements(&gids);
-        self.push_layer_elements(kids);
-        self.select(back);
-        n
-    }
-
-    /// 恢复若干元素到页面（保持各自 `meta.z`，不重新分配层级）。
-    fn push_layer_elements(&mut self, elems: Vec<Element>) {
+        // 删组合 + 放回子元素同样是一步
         self.with_page_change(|page, b| {
-            for e in &elems {
+            let mut i = 0;
+            while i < page.elements.len() {
+                if gids.iter().any(|x| x == page.elements[i].id().as_str()) {
+                    let old = page.elements.remove(i);
+                    b.removed(&old);
+                } else {
+                    i += 1;
+                }
+            }
+            for e in &kids {
                 b.added(e);
                 page.elements.push(e.clone());
             }
             page.elements.sort_by_key(|e| e.meta.z);
         });
+        self.select(back);
+        n
     }
 
+    /// 选区在页面层级里上 / 下挪一层：与相邻的**未选中**元素换位。
+    ///
+    /// 与 `reorder_selection(delta)` 的区别：这里是换位。元素的层级是连续分配的，
+    /// `z += 1` 会跟邻居撞成平手、稳定排序后看起来没动；换位则点一次真的挪一层。
+    /// 已经在最顶 / 最底时不做任何改动（不写脏文档、不记历史）。返回挪动次数。
+    pub fn step_layer_selection(&mut self, up: bool) -> usize {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return 0;
+        }
+        let mut sel: Vec<bool> = self
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| ids.iter().any(|i| i == e.id().as_str()))
+            .collect();
+        let n = sel.len();
+        if n < 2 {
+            return 0;
+        }
+        let can = if up {
+            (0..n - 1).any(|i| sel[i] && !sel[i + 1])
+        } else {
+            (1..n).any(|i| sel[i] && !sel[i - 1])
+        };
+        if !can {
+            return 0;
+        }
+        let mut moved = 0;
+        self.with_page_change(|page, _b| {
+            // 层级归一成 0..n，换位后仍是一段连续层级
+            for (k, e) in page.elements.iter_mut().enumerate() {
+                e.meta.z = k as i32;
+            }
+            if up {
+                for i in (0..n - 1).rev() {
+                    if sel[i] && !sel[i + 1] {
+                        page.elements.swap(i, i + 1);
+                        sel.swap(i, i + 1);
+                        page.elements[i].meta.z = i as i32;
+                        page.elements[i + 1].meta.z = (i + 1) as i32;
+                        moved += 1;
+                    }
+                }
+            } else {
+                for i in 1..n {
+                    if sel[i] && !sel[i - 1] {
+                        page.elements.swap(i - 1, i);
+                        sel.swap(i - 1, i);
+                        page.elements[i - 1].meta.z = (i - 1) as i32;
+                        page.elements[i].meta.z = i as i32;
+                        moved += 1;
+                    }
+                }
+            }
+        });
+        moved
+    }
+
+    /// 更新元素（通用路径：用于文字编辑、缩放句柄拖动）。
     pub fn replace_element(&mut self, updated: Element) {
         let id = updated.id().clone();
         self.with_page_change(|page, b| {
@@ -1927,7 +2008,7 @@ mod tests {
             ElementBody::Group(_)
         ));
         let gid = s.current_page().elements[0].id().as_str().to_string();
-        assert_eq!(s.selection().ids(), &[gid.clone()]);
+        assert_eq!(s.selection().ids().to_vec(), vec![gid.clone()]);
         assert!(s.selection_state().any_group);
         // 外框等于三个矩形（20 步距）的并集
         assert_eq!(rect, Rect::new(0.0, 0.0, 50.0, 10.0));
@@ -1957,7 +2038,8 @@ mod tests {
         s.translate_selection(Point::new(30.0, 40.0));
         match &s.current_page().elements[0].body {
             ElementBody::Group(g) => {
-                assert_eq!(g.rect, Rect::new(30.0, 40.0, 60.0, 50.0));
+                // 两个 10×10 并列 20 步距 -> 外框 30×10，平移 (30,40) 后原点跟着走
+                assert_eq!(g.rect, Rect::new(30.0, 40.0, 30.0, 10.0));
                 assert_eq!(g.children[0].bounds().min, Point::new(30.0, 40.0));
             }
             _ => panic!("应是组合"),
@@ -1995,19 +2077,45 @@ mod tests {
     }
 
     #[test]
+    fn step_layer_swaps_adjacent_layers() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 3);
+        // 层级是连续的 1/2/3：`z += 1` 会跟邻居撞成平手，看起来没动；换位必须真的换
+        s.select(vec![ids[1].clone()]);
+        assert_eq!(s.step_layer_selection(true), 1);
+        let order: Vec<String> = s
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| e.id().as_str().to_string())
+            .collect();
+        assert_eq!(order[2], ids[1], "上移一层应换到上一层");
+        assert!(s.undo());
+        s.select(vec![ids[1].clone()]);
+        assert_eq!(s.step_layer_selection(false), 1);
+        let order: Vec<String> = s
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| e.id().as_str().to_string())
+            .collect();
+        assert_eq!(order[0], ids[1], "下移一层应换到下一层");
+        // 已在最底 / 最顶：不动页面、不多记历史
+        let h0 = s.stats().history;
+        assert_eq!(s.step_layer_selection(false), 0, "最底再往下应无动作");
+        assert_eq!(s.stats().history, h0, "无动作时不该多记一步历史");
+        s.select(vec![ids[2].clone()]);
+        assert_eq!(s.step_layer_selection(true), 0, "最顶再往上应无动作");
+        assert_eq!(s.stats().history, h0, "无动作时不该多记一步历史");
+    }
+
+    #[test]
     fn z_order_moves_keep_all_elements() {
         let mut s = Scene::new();
         let ids = shapes(&mut s, 3);
-        let zs = |s: &Scene| -> Vec<i32> {
-            s.current_page()
-                .elements
-                .iter()
-                .map(|e| e.meta.z)
-                .collect::<Vec<_>>()
-        };
         let sorted = |s: &Scene| {
-            let z = zs(s);
             let mut ok = true;
+            let z: Vec<i32> = s.current_page().elements.iter().map(|e| e.meta.z).collect();
             for i in 1..z.len() {
                 ok &= z[i - 1] <= z[i];
             }

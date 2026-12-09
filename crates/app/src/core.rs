@@ -22,7 +22,7 @@ use rustynote_foundation::{
     Size, Stroke, StrokePt, TextStyle, Tool,
 };
 use rustynote_scene::{ExportOptions, Scene};
-use rustynote_ui::{Lang, TextKey, UiAction};
+use rustynote_ui::{Extra, Lang, TextKey, UiAction};
 use std::path::PathBuf;
 
 /// 核心产生的副作用命令，由外壳（`main.rs`）执行。
@@ -627,8 +627,12 @@ impl AppCore {
         match step {
             ZStep::Front => self.scene.bring_to_front(),
             ZStep::Back => self.scene.send_to_back(),
-            ZStep::Up => self.scene.reorder_selection(1),
-            ZStep::Down => self.scene.reorder_selection(-1),
+            ZStep::Up => {
+                self.scene.step_layer_selection(true);
+            }
+            ZStep::Down => {
+                self.scene.step_layer_selection(false);
+            }
         }
         self.after_doc_change();
     }
@@ -654,10 +658,11 @@ impl AppCore {
     fn group_selection(&mut self) {
         let lang = self.lang;
         let n = self.scene.selection().len();
-        let Some(rect) = self.scene.group_selection() else {
+        // 少于两个元素时场景侧不动页面，这里只提示
+        if self.scene.group_selection().is_none() {
             self.toast(Extra::SelectionHint.text(lang));
             return;
-        };
+        }
         self.after_doc_change();
         self.set_tool(Tool::Select);
         let msg = Extra::GroupHint.text(lang).replace("{}", &n.to_string());
@@ -1900,6 +1905,24 @@ mod tests {
         }
     }
 
+    /// 往当前页放 n 个 40×40 的矩形，返回 id。
+    fn add_shapes(c: &mut AppCore, n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                c.scene
+                    .add_shape(
+                        ShapeKind::Rect,
+                        Rect::new(i as f32 * 60.0, 0.0, 40.0, 40.0),
+                        Rgba::BLACK,
+                        2.0,
+                        None,
+                    )
+                    .as_str()
+                    .to_string()
+            })
+            .collect()
+    }
+
     #[test]
     fn settings_open_and_lang_swap_are_wired() {
         let mut c = core();
@@ -2292,6 +2315,155 @@ mod tests {
         assert!(c.toast.is_some());
         c.tick(3000);
         assert!(c.toast.is_none());
+    }
+
+    /// 选区层级 / 锁定 / 编组的动作与状态。
+    fn status_of_three_shapes(c: &mut AppCore) -> Vec<String> {
+        let ids = add_shapes(c, 3);
+        c.scene.select(ids.clone());
+        ids
+    }
+
+    #[test]
+    fn bring_to_front_puts_selection_on_top() {
+        let mut c = core();
+        let ids = status_of_three_shapes(&mut c);
+        let z_of = |c: &AppCore, id: &str| -> i32 {
+            c.scene
+                .current_page()
+                .elements
+                .iter()
+                .find(|e| e.id().as_str() == id)
+                .unwrap()
+                .meta
+                .z
+        };
+        c.apply_one(UiAction::BringToFront);
+        let zs: Vec<i32> = ids.iter().map(|i| z_of(&c, i)).collect();
+        assert_eq!(
+            zs[2],
+            zs.iter().copied().max().unwrap(),
+            "最后一个应升到顶层"
+        );
+        let el = c.scene.current_page().elements.len();
+        assert_eq!(el, 3, "层级操作不该丢元素");
+        c.apply_one(UiAction::SendToBack);
+        let zs: Vec<i32> = ids.iter().map(|i| z_of(&c, i)).collect();
+        assert_eq!(
+            zs[2],
+            zs.iter().copied().min().unwrap(),
+            "同一个元素应沉到底层"
+        );
+        assert!(c.scene.can_undo(), "层级操作要进撤销");
+    }
+
+    #[test]
+    fn raise_and_lower_one_layer() {
+        let mut c = core();
+        let ids = status_of_three_shapes(&mut c);
+        let b = ids[1].clone();
+        let pos = |c: &AppCore, id: &str| -> usize {
+            c.scene
+                .current_page()
+                .elements
+                .iter()
+                .position(|e| e.id().as_str() == id)
+                .unwrap()
+        };
+        // 层级是连续的 1/2/3：上移必须真的换到上一层，不能只是 z+1 撞成平手
+        c.scene.select(vec![b.clone()]);
+        assert_eq!(pos(&c, &b), 1);
+        c.apply_one(UiAction::RaiseLayer);
+        assert_eq!(pos(&c, &b), 2, "上移一层应往后挪一格");
+        c.apply_one(UiAction::LowerLayer);
+        assert_eq!(pos(&c, &b), 1, "下移一层应回到原位");
+        c.apply_one(UiAction::LowerLayer);
+        assert_eq!(pos(&c, &b), 0, "再下移一层应沉到最底");
+        c.apply_one(UiAction::LowerLayer);
+        assert_eq!(pos(&c, &b), 0, "已在最底时原地不动");
+        assert_eq!(
+            c.scene.current_page().elements.len(),
+            3,
+            "层级操作不该丢元素"
+        );
+    }
+
+    #[test]
+    fn toggle_lock_marks_and_blocks_deletion() {
+        let mut c = core();
+        let ids = status_of_three_shapes(&mut c);
+        assert!(c.status().can_lock && !c.status().can_unlock);
+        c.apply_one(UiAction::ToggleLock);
+        let sel = c.scene.selection_state();
+        assert!(sel.all_locked, "全锁后 all_locked 应为真");
+        assert!(c.status().can_unlock && !c.status().can_lock);
+        assert_eq!(c.scene.delete_selection(), 0, "锁定元素不该被删掉");
+        assert_eq!(c.scene.current_page().elements.len(), 3);
+        c.scene.select(ids);
+        c.apply_one(UiAction::ToggleLock);
+        assert!(!c.scene.selection_state().any_locked, "再按一次应解锁");
+    }
+
+    #[test]
+    fn lock_toggle_is_undoable() {
+        let mut c = core();
+        status_of_three_shapes(&mut c);
+        c.apply_one(UiAction::ToggleLock);
+        assert!(c.scene.selection_state().all_locked);
+        c.apply_one(UiAction::Undo);
+        assert!(!c.scene.selection_state().all_locked, "撤销应回到未锁");
+        c.apply_one(UiAction::Redo);
+        assert!(c.scene.selection_state().all_locked, "重做应回到已锁");
+    }
+
+    #[test]
+    fn group_and_ungroup_roundtrip() {
+        let mut c = core();
+        let ids = status_of_three_shapes(&mut c);
+        let n = c.scene.current_page().elements.len();
+        c.apply_one(UiAction::GroupSelection);
+        assert_eq!(n, 3);
+        assert_eq!(
+            c.scene.current_page().elements.len(),
+            1,
+            "三个元素应成一个组合"
+        );
+        assert!(c.status().can_ungroup && !c.status().can_group);
+        c.apply_one(UiAction::Undo);
+        assert_eq!(c.scene.current_page().elements.len(), 3, "撤销应拆回");
+        c.apply_one(UiAction::Redo);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+        c.apply_one(UiAction::UngroupSelection);
+        assert_eq!(
+            c.scene.current_page().elements.len(),
+            3,
+            "取消编组应恢复子元素"
+        );
+        assert_eq!(c.scene.selection().ids().len(), 3, "子元素应被选中");
+        let _ = ids;
+    }
+
+    #[test]
+    fn group_needs_two_elements() {
+        let mut c = core();
+        let ids = add_shapes(&mut c, 1);
+        c.scene.select(ids);
+        assert!(!c.status().can_group, "单个元素时编组按钮应禁用");
+        c.apply_one(UiAction::GroupSelection);
+        assert_eq!(c.scene.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn z_actions_with_empty_selection_notify() {
+        let mut c = core();
+        c.apply_one(UiAction::BringToFront);
+        assert!(c.toast.is_some(), "空选区点层级按钮应有提示");
+        c.apply_one(UiAction::GroupSelection);
+        assert!(c.toast.is_some());
+        c.apply_one(UiAction::UngroupSelection);
+        assert!(c.toast.is_some());
+        c.apply_one(UiAction::ToggleLock);
+        assert!(c.toast.is_some());
     }
 
     #[test]

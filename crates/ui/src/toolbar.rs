@@ -182,39 +182,62 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
     }
 }
 
-/// 层级 / 锁定 / 编组按钮组。全部作用于当前选区。
+/// 层级 / 锁定 / 编组按钮组。全部作用于当前选区，无选中时禁用。
 fn layer_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     let lang = p.lang;
     let bs = t.button * 0.86;
-    for (draw, act, enabled, tip) in [
-        (
-            icons::bring_front as fn(&egui::Painter, Rect, egui::Color32),
-            UiAction::BringToFront,
-            p.has_selection,
-            Extra::BringToFront.text(lang),
-        ),
-        (
-            icons::send_back,
-            UiAction::SendToBack,
-            p.has_selection,
-            Extra::SendToBack.text(lang),
-        ),
-        (
-            icons::layer_up,
-            UiAction::RaiseLayer,
-            p.has_selection,
-            Extra::RaiseLayer.text(lang),
-        ),
-        (
-            icons::layer_down,
-            UiAction::LowerLayer,
-            p.has_selection,
-            Extra::LowerLayer.text(lang),
-        ),
-    ] {
-        if layer_btn(ui, t, bs, draw, false, enabled, tip).clicked() {
-            out.push(act);
-        }
+
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::bring_front,
+        false,
+        p.has_selection,
+        Extra::BringToFront.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::BringToFront);
+    }
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::send_back,
+        false,
+        p.has_selection,
+        Extra::SendToBack.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::SendToBack);
+    }
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::layer_up,
+        false,
+        p.has_selection,
+        Extra::RaiseLayer.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::RaiseLayer);
+    }
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::layer_down,
+        false,
+        p.has_selection,
+        Extra::LowerLayer.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::LowerLayer);
     }
 
     // 全锁时按钮显示激活态，点一下即解锁

@@ -62,10 +62,37 @@ fn extra_text_bilingual_and_quality_labels() {
         Extra::Image,
         Extra::Table,
         Extra::MindMap,
+        // 工具栏层级 / 锁定 / 编组用的，2026-12 新增
+        Extra::BringToFront,
+        Extra::SendToBack,
+        Extra::RaiseLayer,
+        Extra::LowerLayer,
+        Extra::Lock,
+        Extra::Unlock,
+        Extra::Group,
+        Extra::Ungroup,
+        Extra::SelectionHint,
+        Extra::LockHint,
+        Extra::UnlockHint,
+        Extra::GroupHint,
+        Extra::UngroupHint,
+        Extra::UngroupHintZero,
     ] {
         assert!(!e.zh().is_empty());
         assert!(!e.en().is_empty());
         assert_ne!(e.zh(), e.en());
+    }
+    // 层级 / 编组的四个按钮文案必须能区分开，否则用户分不清方向
+    assert_eq!(Extra::BringToFront.zh(), "置顶");
+    assert_eq!(Extra::SendToBack.zh(), "置底");
+    assert_eq!(Extra::RaiseLayer.zh(), "上移一层");
+    assert_eq!(Extra::LowerLayer.zh(), "下移一层");
+    assert_eq!(Extra::Group.zh(), "编组");
+    assert_eq!(Extra::Ungroup.zh(), "取消编组");
+    // 带 {} 的提示串必须留出可替换的位置
+    for e in [Extra::LockHint, Extra::UnlockHint, Extra::GroupHint] {
+        assert!(e.zh().contains("{}"), "{e:?} 中文缺占位符");
+        assert!(e.en().contains("{}"), "{e:?} 英文缺占位符");
     }
     for q in QualityPreset::ALL {
         assert!(!quality_label(Lang::Zh, q).is_empty());
@@ -418,6 +445,11 @@ fn ctx_for<'a>(devices: &'a [rustynote_cast::DeviceInfo]) -> crate::UiCtx<'a> {
         can_undo: true,
         can_redo: false,
         has_selection: true,
+        can_group: true,
+        can_ungroup: false,
+        can_lock: true,
+        can_unlock: false,
+        all_locked: false,
         devices,
         hotspot: None,
         toast: Some(("已保存".to_string(), 2.5)),
