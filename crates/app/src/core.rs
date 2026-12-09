@@ -356,7 +356,7 @@ impl AppCore {
             A::SetPenColor(c) => self.pen.color = c,
             A::SetPenWidth(w) => self.pen.width = w.clamp(0.5, 64.0),
             A::SetPageSize(w, h) => {
-                let i = self.scene.page_idx;
+                let i = self.scene.page_idx();
                 self.scene
                     .set_page_size(i, rustynote_foundation::Size::new(w, h));
                 // 换了纸的大小，视图跟着适配一次；不然原来的内容可能整块在视野外。
