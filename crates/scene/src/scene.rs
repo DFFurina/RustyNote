@@ -1950,6 +1950,9 @@ mod tests {
     fn selection_state_reflects_selection() {
         let mut s = Scene::new();
         let ids = shapes(&mut s, 2);
+        // `add_shape` 会顺手选中刚建的元素（保住「画完就能继续操作它」的手感），
+        // 所以要先清掉，才能验证「什么都没选中」这个状态。
+        s.clear_selection();
         let st = s.selection_state();
         assert!(!st.any_selected && st.count == 0);
         s.select(ids.clone());
