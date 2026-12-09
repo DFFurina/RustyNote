@@ -1090,9 +1090,26 @@ impl App {
                 AppCmd::RecordStop => {
                     let frames = self.core.recorder_state().frames;
                     match self.core.recorder.stop() {
-                        Some(d) => self
-                            .core
-                            .toast(format!("录制完成（{frames} 帧）：{}", d.display())),
+                        Some(_) => {
+                            // 录制的意义是拿到一个**能播的视频文件**，所以提示给文件
+                            // 而不是目录；编码没成功时更要明说，不能让 toast 装作成功。
+                            let path = self.core.recorder.output_path();
+                            let produced = path.as_ref().map(|p| p.exists()).unwrap_or(false);
+                            if produced {
+                                let p = path.map(|p| p.display().to_string()).unwrap_or_default();
+                                self.core.toast(format!("录制完成（{frames} 帧）：{p}"));
+                            } else {
+                                let why = self
+                                    .core
+                                    .recorder
+                                    .errors()
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(|| "未知原因".into());
+                                self.core
+                                    .toast(format!("录制没出视频（{frames} 帧）：{why}"));
+                            }
+                        }
                         None => self.core.toast("录制已停止"),
                     }
                 }

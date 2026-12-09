@@ -31,8 +31,8 @@ pub use client::{CastClient, ClientConfig};
 pub use device::{DevChange, DeviceInfo, DeviceTable, DEVICE_TTL_MS};
 pub use disc::{Discovery, DiscoveryCtx};
 pub use enc::{
-    make_encoder, make_encoder_pref, Comp, H264Encoder, IntraDecoder, IntraLosslessEncoder,
-    VideoEncoder,
+    annexb_to_nals, extract_sps_pps, make_encoder, make_encoder_pref, nal_type, nals_to_avcc, Comp,
+    H264Enc, H264Encoder, IntraDecoder, IntraLosslessEncoder, VideoEncoder,
 };
 pub use err::CastError;
 pub use event::{CastEvent, DecodedFrame, EventBus};
