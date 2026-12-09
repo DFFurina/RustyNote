@@ -2026,10 +2026,11 @@ mod tests {
     fn page_size_actually_changes_the_page() {
         let mut c = core();
         let before = c.scene.current_page().size;
-        c.apply_one(UiAction::SetPageSize(1600.0, 900.0));
+        // 用 A4 竖：默认页面恰好就是 1600×900（16:9），拿它测等于什么都没测。
+        c.apply_one(UiAction::SetPageSize(1240.0, 1754.0));
         let after = c.scene.current_page().size;
-        assert!((after.width - 1600.0).abs() < 1e-3, "宽应变成 1600");
-        assert!((after.height - 900.0).abs() < 1e-3, "高应变成 900");
+        assert!((after.width - 1240.0).abs() < 1e-3, "宽应变成 1240");
+        assert!((after.height - 1754.0).abs() < 1e-3, "高应变成 1754");
         assert!(
             (after.width - before.width).abs() > 1e-3
                 || (after.height - before.height).abs() > 1e-3,
