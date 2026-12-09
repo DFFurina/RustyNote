@@ -109,12 +109,41 @@ jobs:
           name: rustynote-${{ runner.os }}
           path: dist/*.tar.gz
 
+      - name: 列出本平台产物
+        shell: bash
+        run: ls -la dist/
+
+  # 发布拆成独立作业：三个 package 作业各产各的包，这里一次性收集后发布。
+  # 为什么要单独一个作业：如果把「发布」放在矩阵作业里，三个作业会并发创建同一个
+  # Release，而每个作业的 files 里既有 zip 又有 tar.gz（另一个平台的那份不存在），
+  # 配上 fail_on_unmatched_files 就会让某个平台的作业失败；正文也会被写三次。
+  release:
+    name: 发布 Release
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码（取 Release 正文）
+        uses: actions/checkout@v4
+
+      - name: 收集三平台产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: 确认产物齐全
+        run: |
+          set -euo pipefail
+          find dist -type f | sort
+          echo "--- 统计 ---"
+          echo "zip:      $(find dist -name '*.zip' | wc -l)"
+          echo "tar.gz:   $(find dist -name '*.tar.gz' | wc -l)"
+
       - name: 发布到 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.zip
-            dist/*.tar.gz
+            dist/**/*.zip
+            dist/**/*.tar.gz
           # 测试说明（怎么开始 / 能测什么 / 还没接线什么）作为正文，
           # generate_release_notes 会把 commit 列表追加在后面
           body_path: docs/release-body.md
