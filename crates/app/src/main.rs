@@ -211,10 +211,8 @@ const SMOKE_TIMEOUT_SECS: u64 = 120;
 enum SmokeStage {
     /// 等第一帧出来，好拿到画布区域
     Wait,
-    /// 逐条执行脚本
+    /// 逐条执行脚本（跑完即结算）
     Feed,
-    /// 执行完，结算
-    Done,
 }
 
 /// 脚本里的一步。
@@ -1300,7 +1298,6 @@ impl App {
                 let stage = match sm.stage {
                     SmokeStage::Wait => "等待首帧布局",
                     SmokeStage::Feed => "执行脚本",
-                    SmokeStage::Done => "结算",
                 };
                 sm.check(
                     &format!("自测在 {SMOKE_TIMEOUT_SECS} 秒内完成"),
@@ -1344,6 +1341,11 @@ impl App {
                     .as_ref()
                     .map(|w| w.scale_factor())
                     .unwrap_or(1.0);
+                let isz = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.inner_size())
+                    .unwrap_or_default();
                 let ops = build_smoke_ops(sf, area);
                 let st = self.core.scene.stats();
                 let n = ops.len();
@@ -1360,6 +1362,25 @@ impl App {
                     area.x as i32,
                     area.y as i32,
                     n
+                );
+                // 布局诊断：画布上下各被占掉多少，直接反映面板高度是否合理
+                println!(
+                    "smoke: 窗口 {}x{} 物理 / scale={} → 逻辑 {}x{}",
+                    isz.width,
+                    isz.height,
+                    sf,
+                    (isz.width as f64 / sf) as i32,
+                    (isz.height as f64 / sf) as i32
+                );
+                println!(
+                    "smoke: 画布 {}x{} @({}, {})；上留 {} 下留 {} 右留 {}",
+                    area.w as i32,
+                    area.h as i32,
+                    area.x as i32,
+                    area.y as i32,
+                    area.y as i32,
+                    ((isz.height as f64 / sf) as i32) - (area.y + area.h) as i32,
+                    ((isz.width as f64 / sf) as i32) - (area.x + area.w) as i32
                 );
                 if let Some(w) = &self.window {
                     w.request_redraw();
