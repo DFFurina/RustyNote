@@ -4,6 +4,7 @@
 //! 渲染与 UI 只读地消费这里的数据结构，所有修改都经过 `Scene` 的方法。
 
 pub mod assets;
+pub mod enbx;
 pub mod error;
 pub mod history;
 pub mod jpeg;

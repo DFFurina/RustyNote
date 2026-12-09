@@ -35,6 +35,37 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId};
 
+/// 探测一个希沃课件（`.enbx` / `.enb`）的容器结构。返回进程退出码。
+///
+/// 只读容器、**不解析内容**。已经确定的部分见 `rustynote_scene::enbx` 的模块注释；
+/// 这一条命令的用处是让老师能直接看到手上的课件里到底有什么，
+/// 也是将来真做导入时的第一步。
+fn probe_enbx(path: &std::path::Path) -> i32 {
+    match rustynote_scene::enbx::probe(path) {
+        Ok(r) => {
+            println!("[enbx] file={}", path.display());
+            println!("[enbx] opc={} has_xml={}", r.is_opc, r.has_xml);
+            println!("[enbx] {}", r.summary());
+            for e in r.entries.iter().take(40) {
+                let size = if e.kind == rustynote_scene::enbx::EntryKind::Directory {
+                    "-".to_string()
+                } else {
+                    e.uncompressed.to_string()
+                };
+                println!("  {:>10}  {:?}  {}", size, e.kind, e.name);
+            }
+            if r.entries.len() > 40 {
+                println!("  …（另有 {} 项）", r.entries.len() - 40);
+            }
+            0
+        }
+        Err(e) => {
+            println!("[enbx] 打不开：{e}");
+            1
+        }
+    }
+}
+
 /// 录制自测：录一段合成动画并写成 mp4。返回进程退出码。
 ///
 /// 不建窗口，因为它要能在**没有桌面会话**的环境里跑（CI 的容器），而且它要验的
@@ -143,6 +174,14 @@ fn main() {
                 let dir = dir.unwrap_or_else(|| std::path::PathBuf::from("record-out"));
                 let code = record_selftest(&dir);
                 std::process::exit(code);
+            }
+            // 探测希沃课件容器：只读结构、不解析内容，让老师能看见课件里有什么。
+            "--probe-enbx" => {
+                let Some(p) = args.get(i + 1).map(std::path::PathBuf::from) else {
+                    println!("用法：rustynote --probe-enbx <课件.enbx>");
+                    std::process::exit(2);
+                };
+                std::process::exit(probe_enbx(&p));
             }
             "--cast-host" => {
                 println!("无界面投屏接收请使用命令行工具：rnote cast-host");
