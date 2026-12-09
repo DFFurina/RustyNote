@@ -156,13 +156,14 @@ fn dinf() -> Vec<u8> {
 
 /// `avcC`：AVCDecoderConfigurationRecord，装 SPS/PPS。
 fn avcc(sps: &[u8], pps: &[u8]) -> Vec<u8> {
-    let mut p = Vec::new();
-    p.push(1); // configurationVersion
-    p.push(sps.first().copied().unwrap_or(0x42)); // AVCProfileIndication
-    p.push(sps.get(1).copied().unwrap_or(0)); // profile_compatibility
-    p.push(sps.get(2).copied().unwrap_or(0x1e)); // AVCLevelIndication
-    p.push(0xff); // 4 字节长度前缀（lengthSizeMinusOne = 3）
-    p.push(0xe1); // numOfSPS = 1（高 3 位保留）
+    let mut p = vec![
+        1,                                    // configurationVersion
+        sps.first().copied().unwrap_or(0x42), // AVCProfileIndication
+        sps.get(1).copied().unwrap_or(0),     // profile_compatibility
+        sps.get(2).copied().unwrap_or(0x1e),  // AVCLevelIndication
+        0xff,                                 // 4 字节长度前缀（lengthSizeMinusOne = 3）
+        0xe1,                                 // numOfSPS = 1（高 3 位保留）
+    ];
     p.extend_from_slice(&u16b(sps.len() as u16));
     p.extend_from_slice(sps);
     p.push(1); // numOfPPS
@@ -354,7 +355,8 @@ mod tests {
     }
 
     /// 因为 mdat 紧跟在 ftyp 后面，所以负载起点 = ftyp_len + 8。
-    fn payload_start(samples: &[Sample]) -> u32 {
+    /// 与样本内容无关，所以不带参数。
+    fn payload_start() -> u32 {
         ftyp_len() + 8
     }
 
@@ -376,7 +378,7 @@ mod tests {
             &[0x67, 0x42, 0x1e],
             &[0x68, 1],
             &samples,
-            payload_start(&samples),
+            payload_start(),
         );
 
         // 顶层三个 box 依次是 ftyp / mdat / moov，且长度自洽
@@ -431,7 +433,7 @@ mod tests {
     #[test]
     fn stco_offsets_follow_sample_sizes() {
         let samples = vec![sample(10, true), sample(4, false)];
-        let start = payload_start(&samples);
+        let start = payload_start();
         let b = build(8, 8, &[1, 2, 3], &[4], &samples, start);
         // 在 moov 里找 stco，抽出偏移（偏移 4 字节、count 4 字节）
         let pos = b.windows(4).position(|w| w == b"stco").expect("应有 stco");
