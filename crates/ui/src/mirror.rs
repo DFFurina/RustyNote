@@ -28,6 +28,9 @@ pub struct MirrorPanelState {
     pub stats: Option<StatsReport>,
     pub connected_device: Option<String>,
     pub device_count: usize,
+    /// 热点**开不了的原因**（None = 可用，或平台没给解释）。有值时界面不再显示
+    /// 「开启热点」按钮——那台机器按了必然失败，不如直接说清楚替代路径。
+    pub hotspot_reason: Option<String>,
     /// 缩略画面（接收到的首帧），RGBA8。
     pub preview: Option<(u32, u32, Vec<u8>)>,
 }
@@ -45,6 +48,7 @@ impl Default for MirrorPanelState {
             stats: None,
             connected_device: None,
             device_count: 0,
+            hotspot_reason: None,
             preview: None,
         }
     }
@@ -469,8 +473,17 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut 
                             .color(t.fg_dim)
                             .size(t.font_small),
                     );
-                    if ui.button(lang.t(TextKey::CastHotspotEnable)).clicked() {
-                        out.push(UiAction::CastToggleHotspot(true));
+                    match p.mirror.hotspot_reason.as_deref() {
+                        // 这台机器根本开不了热点（现代 Windows 已移除承载网络）：
+                        // 把原因和替代路径摆出来，而不是继续给一个按了必然失败的按钮。
+                        Some(reason) => {
+                            ui.label(RichText::new(reason).color(t.warn).size(t.font_small));
+                        }
+                        None => {
+                            if ui.button(lang.t(TextKey::CastHotspotEnable)).clicked() {
+                                out.push(UiAction::CastToggleHotspot(true));
+                            }
+                        }
                     }
                 }
             }

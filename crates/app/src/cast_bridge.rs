@@ -236,6 +236,18 @@ impl CastBridge {
         }
     }
 
+    /// 热点**开不了的原因**。可用时返回 None。
+    ///
+    /// 现代 Windows 已移除 `netsh` 承载网络，`hotspot::available()` 在那里恒为
+    /// false；只说「不支持」用户没法办，所以要把原因和替代路径带上界面。
+    pub fn hotspot_unavailable_reason(&self) -> Option<String> {
+        if rustynote_cast::HotspotController::available() {
+            None
+        } else {
+            rustynote_cast::HotspotController::unavailable_reason()
+        }
+    }
+
     /// 发送端开始抓屏投屏。
     pub fn start_sending(&mut self, source: CaptureSource) -> Result<(), String> {
         let Some(c) = self.client.as_ref() else {

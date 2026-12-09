@@ -1616,6 +1616,7 @@ fn build_ui_ctx<'a>(
         stats: snapshot.stats,
         connected_device: snapshot.connected.clone(),
         device_count: snapshot.device_count,
+        hotspot_reason: core.cast.hotspot_unavailable_reason(),
         preview: snapshot.preview.clone(),
     };
     rustynote_ui::UiCtx {

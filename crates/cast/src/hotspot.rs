@@ -46,6 +46,29 @@ impl HotspotController {
     pub fn disable() -> Result<(), CastError> {
         platform::disable()
     }
+
+    /// 热点不可用时的**具体原因**，用来在界面上给出可执行的替代路径。
+    ///
+    /// 为什么需要它：Windows 从 1809 起移除了 `netsh wlan hostednetwork`
+    /// （移动热点改由系统设置 / WinRT 提供），所以 `available()` 在多数现代
+    /// 机器上恒为 false。只说「不支持」，用户没法办；得告诉他改用什么。
+    ///
+    /// WinRT 那条路（`NetworkOperatorTetheringManager`）本 crate **没有走**：
+    /// `windows` 0.62 只生成了它的实例方法，**没有**静态工厂
+    /// `GetTetheringManagerForCurrentApp`，拿不到 manager 对象就调不了
+    /// `StartTetheringAsync`，手写 WinRT ABI 的代价高于收益。
+    pub fn unavailable_reason() -> Option<String> {
+        // 只有 Windows 需要解释「为什么不可用」——mac/Linux 的判断本来就够直接
+        // （看命令在不在）。按 cfg 分支，省得给另外三个 platform 文件各塞一个空实现。
+        #[cfg(windows)]
+        {
+            return platform::unavailable_reason();
+        }
+        #[cfg(not(windows))]
+        {
+            return None;
+        }
+    }
 }
 
 /// 运行外部命令，返回合并输出；退出码非 0 视为失败。
@@ -174,6 +197,35 @@ mod platform {
             }
             None => false,
         }
+    }
+
+    /// Windows 上的具体原因：分开「系统已移除该功能」与「服务没起来」两种，
+    /// 因为两者的出路不同（前者只能用手机热点/系统设置，后者修服务即可）。
+    pub fn unavailable_reason() -> Option<String> {
+        let out = run_soft("netsh", &["wlan", "show", "hostednetwork"])?;
+        classify_hostednetwork(&out)
+    }
+
+    /// 从 `netsh wlan show hostednetwork` 的输出判断开不了热点的原因（纯函数）。
+    pub fn classify_hostednetwork(text: &str) -> Option<String> {
+        let l = text.to_lowercase();
+        if l.contains("not supported") || l.contains("不支持") {
+            return Some(
+                "这台 Windows 已移除 netsh 承载网络（1809 起移动热点改由系统设置提供）。\
+                 替代做法：① 用手机开热点、让两台设备接入同一网络；② 或在「设置 → \
+                 网络和 Internet → 移动热点」里手动打开。之后在本机投屏面板的\
+                 「直连地址」里填对方 IP 即可连上（那条路不依赖自动发现）。"
+                    .to_string(),
+            );
+        }
+        if l.contains("服务尚未启动") || l.contains("service is not running") {
+            return Some(
+                "WLAN AutoConfig 服务没在运行，承载网络起不来。可以在「服务」里启动它，\
+                 或直接用手机热点 + 手输 IP 直连。"
+                    .to_string(),
+            );
+        }
+        None
     }
 
     pub fn current() -> Option<HotspotInfo> {
@@ -379,6 +431,23 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 现代 Windows 上热点开不起来是常态，界面必须说清「为什么」和「怎么办」，
+    /// 否则用户只看到「不支持」就只能干等。这里把三种输出钉住。
+    #[cfg(windows)]
+    #[test]
+    fn classify_hostednetwork_explains_why_and_what_to_do() {
+        use super::platform::classify_hostednetwork;
+        let reason = classify_hostednetwork("not supported").expect("应给出原因");
+        assert!(reason.contains("已移除"), "要点明系统已移除该功能");
+        assert!(reason.contains("直连地址"), "要给出替代路径");
+
+        let reason = classify_hostednetwork("服务尚未启动").expect("应给出原因");
+        assert!(reason.contains("WLAN AutoConfig"), "要指名服务名");
+
+        // 正常输出（承载网络真的可用）不该判成故障
+        assert!(classify_hostednetwork("    Status                  : Started\n").is_none());
+    }
 
     #[test]
     fn parse_hostednetwork_english() {
