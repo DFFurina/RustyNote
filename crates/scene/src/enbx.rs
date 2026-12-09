@@ -240,10 +240,11 @@ pub fn read_entry(path: &Path, name: &str, limit: usize) -> Result<String> {
         .map_err(|e| SceneError::Zip(format!("打开 {} 失败：{e}", path.display())))?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
         .map_err(|e| SceneError::Zip(e.to_string()))?;
-    let mut f = zip
+    let f = zip
         .by_name(name)
         .map_err(|e| SceneError::Zip(format!("没有条目 {name}：{e}")))?;
     let mut buf = Vec::new();
+    // `take` 按值吃掉 reader，不需要它可变
     f.take(limit as u64)
         .read_to_end(&mut buf)
         .map_err(|e| SceneError::Zip(e.to_string()))?;
