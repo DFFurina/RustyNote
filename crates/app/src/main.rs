@@ -1409,7 +1409,6 @@ impl App {
                     }
                 }
             }
-            SmokeStage::Done => self.finish_smoke(el),
         }
     }
 
