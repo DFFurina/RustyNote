@@ -52,6 +52,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut open_file: Option<std::path::PathBuf> = None;
     let mut smoke_dir: Option<std::path::PathBuf> = None;
+    let mut bench_startup = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -70,6 +71,11 @@ fn main() {
                     i += 1;
                 }
                 smoke_dir = Some(dir.unwrap_or_else(|| std::path::PathBuf::from("smoke-out")));
+            }
+            // 启动耗时基准：读完首帧耗时打一行机器可解析的 `[startup] first_frame_ms=N`
+            // 就退出。目标里「启动迅速」是硬要求，这个数就是它的证据。
+            "--bench-startup" => {
+                bench_startup = true;
             }
             "--cast-host" => {
                 println!("无界面投屏接收请使用命令行工具：rnote cast-host");
@@ -140,6 +146,7 @@ fn main() {
         pending_open: open_file,
         startup_at: std::time::Instant::now(),
         first_frame_logged: false,
+        bench_startup,
         last_frame: std::time::Instant::now(),
         fps: FpsMeter::default(),
         thumb_handles: Vec::new(),
@@ -391,6 +398,8 @@ struct App {
     thumb_handles: Vec<egui::TextureHandle>,
     /// `--smoke` 自测脚本；为 None 时是正常交互模式。
     smoke: Option<Smoke>,
+    /// `--bench-startup`：首帧上屏后打印耗时并退出。
+    bench_startup: bool,
 }
 
 impl App {
@@ -847,7 +856,15 @@ impl App {
 
         if !self.first_frame_logged {
             self.first_frame_logged = true;
+            let ms = self.startup_at.elapsed().as_millis();
             log::info!("首帧上屏，启动总耗时 {:?}", self.startup_at.elapsed());
+            // `--bench-startup`：把「进程启动 → 首帧上屏」这一个数打出来就退出。
+            // 这行是**机器可解析**的（固定前缀 + 单一数字），CI 直接抓它跟踪趋势。
+            // 目标里「启动迅速」是硬要求，得有可测量的证据，不能靠手感。
+            if self.bench_startup {
+                println!("[startup] first_frame_ms={ms}");
+                std::process::exit(0);
+            }
         }
 
         self.gpu = Some(gpu);

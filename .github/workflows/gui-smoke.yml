@@ -90,6 +90,9 @@ jobs:
           ./target/release/rustynote --smoke smoke-out 2>&1 | tee smoke-out/app.log
           code=${PIPESTATUS[0]}
           echo "smoke exit code = $code"
+          # 启动耗时：只作趋势参考（CI 是软件渲染 + 共享 runner，绝对值不代表真机）
+          ./target/release/rustynote --bench-startup 2>&1 | tee smoke-out/startup.log \
+            | grep -F '[startup]' || true
           # 截一张窗口图给人看（失败不影响结论）
           import -display :99 -window root smoke-out/screen.png || true
           ls -la smoke-out/
@@ -105,6 +108,9 @@ jobs:
           & .\target\release\rustynote.exe --smoke smoke-out 2>&1 | Tee-Object smoke-out\app.log
           $code = $LASTEXITCODE
           Write-Host "smoke exit code = $code"
+          # 启动耗时：只作趋势参考（CI 是软件渲染 + 共享 runner，绝对值不代表真机）
+          & .\target\release\rustynote.exe --bench-startup 2>&1 |
+            Select-String -SimpleMatch '[startup]' | ForEach-Object { $_.Line }
           Get-ChildItem smoke-out | Select-Object Name,Length | Format-Table
           if ($code -ne 0) { exit $code }
           # x86_64-pc-windows-msvc 构建的 rustynote-app 在 --smoke 下不产生窗口截图，
