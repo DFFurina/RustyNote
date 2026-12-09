@@ -14,6 +14,9 @@ jobs:
   build-test:
     name: ${{ matrix.os }} / build + test
     runs-on: ${{ matrix.os }}
+    # macOS runner 常常排不上队：实测有过 900s 后 cancelled 且 `steps=0`
+    # （一个步骤都没开始，纯排队）。限住等待时间，免得白占一次 run。
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
