@@ -15,6 +15,9 @@ jobs:
   package:
     name: ${{ matrix.os }} / package
     runs-on: ${{ matrix.os }}
+    # macOS runner 排不上队时会在 ~900s 后 cancelled，而它一旦失败，
+    # 后面的「发布 Release」就被 skipped —— 整次发版白等。限住等待时间。
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
