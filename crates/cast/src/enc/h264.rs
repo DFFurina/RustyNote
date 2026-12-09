@@ -389,7 +389,6 @@ mod tests {
         assert!(extract_sps_pps(&data).is_none());
     }
 
-    use super::*;
     use rustynote_foundation::QualityPreset;
 
     fn frame(w: u32, h: u32) -> CapturedFrame {

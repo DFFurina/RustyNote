@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::time::Instant;
 
-use rustynote_cast::{annexb_to_nals, nals_to_avcc, CapturedFrame, H264Enc};
+use rustynote_cast::{annexb_to_nals, nals_to_avcc, CapturedFrame, H264Enc, VideoEncoder};
 
 use crate::mp4;
 
