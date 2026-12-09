@@ -340,6 +340,12 @@ fn build_smoke_ops(scale: f64, area: rustynote_ui::CanvasLayout) -> Vec<Option<S
     down(&mut ops);
     up(&mut ops);
     ops.push(Some(SmokeOp::PasteText("RustyNote 自测文字".into())));
+    // 必须切走工具：文字是「输入中」状态，只有结束会话才会提交成元素
+    // （core::cancel_session 里对新建文字调 add_text）。少了这一步，
+    // 文字一直挂在会话里，看起来就像「文字工具没反应」。
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::SetTool(
+        Tool::Select,
+    )])));
     ops.push(Some(SmokeOp::Snapshot("文字")));
 
     // 4) 撤销一步、再重做回来
@@ -353,6 +359,10 @@ fn build_smoke_ops(scale: f64, area: rustynote_ui::CanvasLayout) -> Vec<Option<S
 
     // 6) 回到第一页，确认翻页可用
     ops.push(Some(SmokeOp::Actions(vec![UiAction::GotoPage(0)])));
+
+    // 7) 插入表格：验证顶栏新加的插入项走完整动作链路后元素真的落纸
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::InsertTable(3, 3)])));
+    ops.push(Some(SmokeOp::Snapshot("表格")));
 
     ops
 }
@@ -1482,6 +1492,17 @@ impl App {
             st.pages > sm.before_pages,
             format!("{} → {}", sm.before_pages, st.pages),
         );
+
+        // 表格：3×3 的每个格子是一个独立矩形元素，所以应当正好多出 9 个。
+        // 用差值判断，这样前面几步的元素数怎么变都不影响这条。
+        match (get("重做后"), get("表格")) {
+            (Some(a), Some(b)) => sm.check(
+                "插入表格（3×3 应多 9 个格子）",
+                b == a + 9,
+                format!("重做后 {a} → 表格后 {b}"),
+            ),
+            _ => sm.check("插入表格（3×3 应多 9 个格子）", false, "缺少中间快照"),
+        }
 
         // 导出 PNG：验证「场景 → 光栅化 → 编码」这条链路
         let opts = rustynote_scene::ExportOptions {
