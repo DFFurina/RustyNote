@@ -125,19 +125,40 @@ fn classify(name: &str) -> EntryKind {
 /// 不是把元数据整体读进来。
 fn pick_document_version(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    // 先找**长**的那个：`createddocumentversion` 里含有 `documentversion`，
-    // 顺序反了就会先命中前缀、把「创建版本」当成「文档版本」。
-    for k in ["createddocumentversion", "documentversion"] {
-        let Some(pos) = lower.find(k) else { continue };
-        if let Some(v) = take_value(&text[pos + k.len()..]) {
-            let v = v.trim();
-            // 版本号一定含数字；这条同时挡掉 `:` 之类的残渣
-            if !v.is_empty() && v.chars().any(|c| c.is_ascii_digit()) {
-                return Some(v.to_string());
+    let needle = "documentversion";
+
+    // 找 `documentversion`，**跳过前面紧挨 `created` 的那些**。
+    //
+    // 这一步不能省：`CreatedDocumentVersion` 里含有 `DocumentVersion`，直接
+    // `find` 会先撞上它；而"先找长串"也不对——那等于优先返回「创建时的版本」。
+    // 正确做法是认「是哪一个」，而不是靠长度排序。
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(needle) {
+        let at = from + pos;
+        let is_created = at >= 7 && &lower[at - 7..at] == "created";
+        if !is_created {
+            if let Some(v) = take_value(&text[at + needle.len()..]) {
+                let v = v.trim();
+                if !v.is_empty() && v.chars().any(|c| c.is_ascii_digit()) {
+                    return Some(v.to_string());
+                }
             }
         }
+        from = at + needle.len();
+        if from >= lower.len() {
+            break;
+        }
     }
-    None
+
+    // 兜底：只有 CreatedDocumentVersion 时就用它，总比没有强。
+    let pos = lower.find("createddocumentversion")?;
+    let v = take_value(&text[pos + "createddocumentversion".len()..])?;
+    let v = v.trim();
+    if v.chars().any(|c| c.is_ascii_digit()) {
+        Some(v.to_string())
+    } else {
+        None
+    }
 }
 
 /// 取出紧跟其后的值。
