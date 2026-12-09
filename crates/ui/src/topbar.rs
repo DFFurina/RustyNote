@@ -14,6 +14,13 @@ use crate::widgets;
 
 /// 画标题栏。高度由调用方的面板决定，这里只画内容。
 pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
+    // 整条标题栏必须是**横排**。之前这里没有包 horizontal，而 egui 默认是自上而下
+    // 的垂直布局，于是每个按钮各占一行，顶栏被撑到 382px——1280x800 下画布只剩
+    // 365px 高，看起来完全不像一个白板。这是「界面不像」的直接原因之一。
+    ui.horizontal(|ui| inner(ui, t, p, out));
+}
+
+fn inner(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     let lang = p.lang;
 
     // macOS：左侧留出红绿灯位置。
@@ -74,7 +81,10 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
         t.fg,
     );
     let tw = galley.size().x + t.pad;
-    let h_avail = ui.available_height();
+    // 高度用主题里的固定值。**不能**用 `ui.available_height()`：
+    // 在 TopBottomPanel 的 ui 里，内容布局之前它拿到的是「占位」的大值，
+    // 拿它去 allocate 会把面板越撑越大。
+    let h_avail = (t.topbar_h - t.pad * 0.5).max(16.0);
     let (trect, _) = ui.allocate_exact_size(Vec2::new(tw, h_avail), Sense::hover());
     ui.painter().galley(
         trect.left_center() + Vec2::new(t.pad * 0.5, 0.0),
