@@ -355,6 +355,13 @@ impl AppCore {
             A::SetTool(t) => self.set_tool(t),
             A::SetPenColor(c) => self.pen.color = c,
             A::SetPenWidth(w) => self.pen.width = w.clamp(0.5, 64.0),
+            A::SetPageSize(w, h) => {
+                let i = self.scene.page_idx;
+                self.scene
+                    .set_page_size(i, rustynote_foundation::Size::new(w, h));
+                // 换了纸的大小，视图跟着适配一次；不然原来的内容可能整块在视野外。
+                self.fit_current_page();
+            }
             A::SetShapeFill(f) => {
                 self.shape_fill = f;
                 // 同时改选中的形状：只改默认值会出现「选中一个矩形设了填充却没变化」。
@@ -2013,6 +2020,21 @@ mod tests {
         c.apply_one(UiAction::SetLangSwap);
         assert_ne!(c.lang, before, "语言应该真的切换");
         assert_eq!(c.cfg.lang, c.lang, "切换后的语言要写回配置");
+    }
+
+    #[test]
+    fn page_size_actually_changes_the_page() {
+        let mut c = core();
+        let before = c.scene.current_page().size;
+        c.apply_one(UiAction::SetPageSize(1600.0, 900.0));
+        let after = c.scene.current_page().size;
+        assert!((after.width - 1600.0).abs() < 1e-3, "宽应变成 1600");
+        assert!((after.height - 900.0).abs() < 1e-3, "高应变成 900");
+        assert!(
+            (after.width - before.width).abs() > 1e-3
+                || (after.height - before.height).abs() > 1e-3,
+            "应真的和默认尺寸不同"
+        );
     }
 
     #[test]

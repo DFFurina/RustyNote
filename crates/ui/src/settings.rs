@@ -26,6 +26,16 @@ pub fn show(ctx: &egui::Context, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, s
     }
 }
 
+/// 常用页面尺寸预设：(宽, 高, 显示名)。
+///
+/// A4 那两档按 150dpi 折算（297×210mm → 1754×1240），和 16:9 / 4:3 一起够用。
+const PAGE_SIZE_PRESETS: [(f32, f32, &str); 4] = [
+    (1600.0, 900.0, "16:9"),
+    (1600.0, 1200.0, "4:3"),
+    (1754.0, 1240.0, "A4 横"),
+    (1240.0, 1754.0, "A4 竖"),
+];
+
 fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiState) {
     let lang = p.lang;
 
@@ -39,6 +49,16 @@ fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSt
             {
                 st.set_lang(l);
                 out.push(UiAction::SetLang(l));
+            }
+        }
+    });
+
+    // ---- 页面尺寸 ----
+    widgets::section(ui, t, Extra::PageSize.text(lang));
+    ui.horizontal_wrapped(|ui| {
+        for (w, h, name) in PAGE_SIZE_PRESETS {
+            if ui.button(name).clicked() {
+                out.push(UiAction::SetPageSize(w, h));
             }
         }
     });

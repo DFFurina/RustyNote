@@ -77,6 +77,7 @@ fn extra_text_bilingual_and_quality_labels() {
         Extra::NoFill,
         Extra::FlipH,
         Extra::FlipV,
+        Extra::PageSize,
         // 工具栏层级 / 锁定 / 编组用的，2026-12 新增
         Extra::BringToFront,
         Extra::SendToBack,

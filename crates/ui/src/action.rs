@@ -10,6 +10,9 @@ pub enum UiAction {
     SetPenColor(Rgba),
     SetPenWidth(f32),
     SetShape(ShapeKind),
+    /// 页面尺寸（宽, 高）。`Scene::set_page_size` 早就有，但全仓无调用方
+    /// —— 换纸大小这件事一直没法做。
+    SetPageSize(f32, f32),
     /// 形状填充色（None = 只描边）。同时落到默认值与选中的形状。
     SetShapeFill(Option<Rgba>),
     /// 图片水平 / 垂直翻转。渲染早就支持 `ImageElement.flip_h/flip_v`，
