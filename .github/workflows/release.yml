@@ -54,7 +54,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-release-cargo-
 
-      - name: 构建 release
+      # Windows 用静态 CRT：默认的 msvc target 动态链接 vcruntime140.dll，
+      # 没装 VC++ 2015-2022 运行库的机器会直接起不来。静态链接后 zip 里两个 exe 自足。
+      - name: 构建 release（Windows · 静态 CRT）
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --workspace
+
+      - name: 构建 release（macOS / Linux）
+        if: runner.os != 'Windows'
         run: cargo build --release --workspace
 
       - name: 打包（Windows · zip）
@@ -106,5 +115,8 @@ jobs:
           files: |
             dist/*.zip
             dist/*.tar.gz
+          # 测试说明（怎么开始 / 能测什么 / 还没接线什么）作为正文，
+          # generate_release_notes 会把 commit 列表追加在后面
+          body_path: docs/release-body.md
           fail_on_unmatched_files: true
           generate_release_notes: true

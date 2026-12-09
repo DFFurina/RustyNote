@@ -120,14 +120,17 @@ CI 里这三项都是硬校验（零警告、全绿），详见 [CONTRIBUTING.md
 ### Windows
 
 - 工具链：`rustup` 默认的 `stable-x86_64-pc-windows-msvc`，需要 MSVC 构建工具（Visual Studio Build Tools / C++ 生成工具）。
-- 运行：不需要额外运行库；渲染走系统图形驱动（wgpu 自动选择后端），抓屏用 xcap，无需额外授权。
+- 运行：**Release 产物用静态 CRT 链接**（`RUSTFLAGS=-C target-feature=+crt-static`），解压即用，不需要装 VC++ 运行库。自己 `cargo build --release` 时若不加这条，就需要目标机器上有 vcruntime140.dll。
+- 渲染走系统图形驱动（wgpu 自动选择后端），抓屏用 xcap，无需额外授权。
 - 显示器与 DPI：`EnumDisplayMonitors` + `GetMonitorInfoW` + `GetDpiForMonitor`（取不到 DPI 时退到注册表 `LogPixels`，再兜底 `GetSystemMetrics`）。
 - 自启动：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（经 `reg` 命令读写）。
 - 热点：`netsh wlan set hostednetwork mode=allow ssid=... key=...` + `netsh wlan start hostednetwork`，需要无线网卡驱动仍支持承载网络（部分新驱动已移除该能力）。
 
 ### macOS
 
-- 工具链：`rustup` stable；生成的应用需要 **屏幕录制权限**（系统设置 - 隐私与安全性 - 屏幕录制），否则枚举显示器与抓屏会失败。
+- 工具链：`rustup` stable。
+- **未做代码签名与公证**，从 Release 下载后需要去掉隔离标记：`xattr -dr com.apple.quarantine ./rustynote ./rnote`。
+- 生成的应用需要 **屏幕录制权限**（系统设置 → 隐私与安全性 → 屏幕录制），否则枚举显示器与抓屏会失败。
 - 显示器与 DPI：core-graphics 的 `CGDisplay` 取几何、物理像素与刷新率，缩放系数 = 物理宽 / 逻辑宽。
 - 休眠抑制：`caffeinate` 子进程；自启动：`~/Library/LaunchAgents/com.dffurina.rustynote.plist`。
 - 热点：需要人工在「共享 - 互联网共享」中开启，脚本侧经 `sudo -n` 改 NAT 配置并重启 `com.apple.InternetSharing`。
@@ -135,16 +138,21 @@ CI 里这三项都是硬校验（零警告、全绿），详见 [CONTRIBUTING.md
 ### Linux
 
 - 会话：X11 或 Wayland 都要能跑。显示器枚举优先 `xrandr --query`，失败时读 `/sys/class/drm/<连接器>/modes`；缩放系数取 `GDK_SCALE`。
-- 构建期系统依赖（wgpu / winit / xcap / openh264 需要，CI 里装的就是这组；后两行是 xcap 的 Linux 后端与 openh264 汇编器额外要的）：
+- 构建期系统依赖（wgpu / winit / xcap / openh264 需要，CI 里装的就是这组）：
 
   ```bash
   sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev \
     libxrandr-dev libxi-dev libxcursor-dev libssl-dev libasound2-dev \
     libudev-dev pkg-config libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
-    libpipewire-0.3-dev libspa-0.2-dev nasm
+    libpipewire-0.3-dev libspa-0.2-dev nasm \
+    libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev \
+    libgbm-dev libdrm-dev
   ```
 
-  说明：`xcap 0.7` 在 Linux 会编译 `pipewire-sys`，其 build.rs 用 pkg-config 找 `libpipewire-0.3`；`openh264-sys2` 在 x86_64 上需要 `nasm` 汇编。
+  说明：`xcap 0.9` 在 Linux 会编译 PipeWire 绑定，其 build.rs 用 pkg-config 找 `libpipewire-0.3`；`openh264-sys2` 在 x86_64 上需要 `nasm`；`wgpu` 依赖 `khronos-egl`（找 `egl.pc`，来自 `libegl1-mesa-dev`），链接期还需要 `libgbm`。
+- 运行期还需图形栈的共享库（`libegl1`、`libgbm1`、`libgl1`、`libgles2`、`libxkbcommon0`、`libxcb*`、`libwayland-client0`），多数桌面发行版自带。
+- 自启动：`~/.config/autostart/rustynote.desktop`；休眠抑制：`systemd-inhibit`。
+- 热点：`nmcli`（需要 `NetworkManager` 与支持 AP 模式网卡）。
 
 - 运行期可选外部工具：`xdotool`（读光标位置，缺失时返回 None 并降级）、`systemd-inhibit`（休眠抑制）、`nmcli`（NetworkManager 控制热点）。
 - 自启动：`~/.config/autostart/*.desktop`；配置 / 缓存 / 数据目录遵循 XDG 与 `directories`，Linux 下应用目录名遵循小写惯例 `rustynote`。
