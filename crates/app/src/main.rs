@@ -35,6 +35,10 @@ use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId};
 
 fn main() {
+    // 进程起点。必须放在**最前面**：`App.startup_at` 是 App 构造时才取的，
+    // 它之后才有意义（缩略图限速把它当时间基准），但它**不包含**配置读取、
+    // Scene 构造、EventLoop 创建这一段。启动耗时要从这里算起。
+    let process_start = std::time::Instant::now();
     {
         // 日志级别：RUSTYNOTE_LOG 优先，其次标准的 RUST_LOG，默认 warn。
         // 启动耗时这类关键指标走 info，排障时用 RUSTYNOTE_LOG=info 打开。
@@ -147,6 +151,7 @@ fn main() {
         startup_at: std::time::Instant::now(),
         first_frame_logged: false,
         bench_startup,
+        process_start,
         last_frame: std::time::Instant::now(),
         fps: FpsMeter::default(),
         thumb_handles: Vec::new(),
@@ -400,6 +405,9 @@ struct App {
     smoke: Option<Smoke>,
     /// `--bench-startup`：首帧上屏后打印耗时并退出。
     bench_startup: bool,
+    /// **进程**起点（main 第一行）。与 `startup_at` 不同：后者是 App 构造时取的，
+    /// 用作缩略图限速的时间基准，不含配置读取/Scene 构造/EventLoop 创建那一段。
+    process_start: std::time::Instant,
 }
 
 impl App {
@@ -856,8 +864,10 @@ impl App {
 
         if !self.first_frame_logged {
             self.first_frame_logged = true;
-            let ms = self.startup_at.elapsed().as_millis();
-            log::info!("首帧上屏，启动总耗时 {:?}", self.startup_at.elapsed());
+            // 从**进程起点**算，不是从 App 构造算——后者会漏掉配置读取与 Scene
+            // 构造那一段，那个数偏小、会让人以为启动比实际快。
+            let ms = self.process_start.elapsed().as_millis();
+            log::info!("首帧上屏，启动总耗时 {:?}", self.process_start.elapsed());
             // `--bench-startup`：把「进程启动 → 首帧上屏」这一个数打出来就退出。
             // 这行是**机器可解析**的（固定前缀 + 单一数字），CI 直接抓它跟踪趋势。
             // 目标里「启动迅速」是硬要求，得有可测量的证据，不能靠手感。
