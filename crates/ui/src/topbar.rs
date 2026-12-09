@@ -17,7 +17,14 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     // 整条标题栏必须是**横排**。之前这里没有包 horizontal，而 egui 默认是自上而下
     // 的垂直布局，于是每个按钮各占一行，顶栏被撑到 382px——1280x800 下画布只剩
     // 365px 高，看起来完全不像一个白板。这是「界面不像」的直接原因之一。
-    ui.horizontal(|ui| inner(ui, t, p, out));
+    //
+    // 同时要像底部工具条那样套一层横向滚动区：横排之后顶栏内容实测宽 1546px，
+    // 超过 1280 的窗口宽度会被画到窗口外（窄窗口更明显）。
+    egui::ScrollArea::horizontal()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| inner(ui, t, p, out));
+        });
 }
 
 fn inner(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
