@@ -60,13 +60,14 @@ impl HotspotController {
     pub fn unavailable_reason() -> Option<String> {
         // 只有 Windows 需要解释「为什么不可用」——mac/Linux 的判断本来就够直接
         // （看命令在不在）。按 cfg 分支，省得给另外三个 platform 文件各塞一个空实现。
+        // 两个块都是**尾表达式**，别写 `return`（clippy 的 needless_return 会拦）。
         #[cfg(windows)]
         {
-            return platform::unavailable_reason();
+            platform::unavailable_reason()
         }
         #[cfg(not(windows))]
         {
-            return None;
+            None
         }
     }
 }
