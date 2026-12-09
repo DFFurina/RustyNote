@@ -618,6 +618,18 @@ impl AppCore {
         }
     }
 
+    /// 生效的压感值。开关关掉时一律用满压（等价于「均匀笔宽」）。
+    ///
+    /// `cfg.pressure_enabled` 原来只在 config.rs 里躺着——定义了、还写进配置文件，
+    /// 却没有一处读它，所以那个开关拨了等于没拨。
+    fn effective_pressure(&self, p: f32) -> f32 {
+        if self.cfg.pressure_enabled {
+            p.clamp(0.05, 1.0)
+        } else {
+            1.0
+        }
+    }
+
     /// 改文字样式。**两处都要改**：`self.text_style` 决定下一次新建文字的样式，
     /// 选中的文字元素则是用户当下就盯着看的那些。只改前者会造成
     /// 「选中一段字调了字号却没有任何变化」——这类「点了没反应」已经吃过一次亏。
@@ -1044,7 +1056,7 @@ impl AppCore {
             Tool::Select => self.begin_select(world, double, mods),
             Tool::Pen => {
                 self.session = Session::Ink {
-                    pts: vec![StrokePt::new(world, pressure.clamp(0.05, 1.0))],
+                    pts: vec![StrokePt::new(world, self.effective_pressure(pressure))],
                     highlighter: false,
                     start_ms: t,
                     last_ms: t,
@@ -1060,7 +1072,7 @@ impl AppCore {
             }
             Tool::SmartPen => {
                 self.session = Session::Ink {
-                    pts: vec![StrokePt::new(world, pressure.clamp(0.05, 1.0))],
+                    pts: vec![StrokePt::new(world, self.effective_pressure(pressure))],
                     highlighter: false,
                     start_ms: t,
                     last_ms: t,
@@ -1245,7 +1257,7 @@ impl AppCore {
                 if pts.len() < rustynote_foundation::limits::MAX_STROKE_POINTS {
                     // 采样抽稀：距离过近的点丢弃，降低 GPU/内存压力
                     if prev.distance(world) >= 0.6 {
-                        pts.push(StrokePt::new(world, pressure.clamp(0.05, 1.0)));
+                        pts.push(StrokePt::new(world, self.effective_pressure(pressure)));
                     }
                 }
                 self.session = Session::Ink {
@@ -2001,6 +2013,19 @@ mod tests {
         c.apply_one(UiAction::SetLangSwap);
         assert_ne!(c.lang, before, "语言应该真的切换");
         assert_eq!(c.cfg.lang, c.lang, "切换后的语言要写回配置");
+    }
+
+    #[test]
+    fn pressure_switch_gates_pen_width() {
+        let mut c = core();
+        // 关掉压感 → 一律满压（等价于均匀笔宽）。这个开关以前拨了等于没拨。
+        c.cfg.pressure_enabled = false;
+        assert_eq!(c.effective_pressure(0.1), 1.0, "关掉压感应一律满压");
+        // 打开 → 按输入钳制到 [0.05, 1.0]
+        c.cfg.pressure_enabled = true;
+        assert!((c.effective_pressure(0.4) - 0.4).abs() < 1e-6);
+        assert_eq!(c.effective_pressure(5.0), 1.0, "上界钳到 1.0");
+        assert_eq!(c.effective_pressure(-1.0), 0.05, "下界钳到 0.05");
     }
 
     #[test]

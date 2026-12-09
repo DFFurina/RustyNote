@@ -1667,7 +1667,7 @@ fn build_overlay(core: &AppCore) -> rustynote_render::OverlayData {
         selection: core.selection_boxes(),
         marquee: core.marquee(),
         laser: core.laser.clone(),
-        snapping: None,
+        snapping: core.snap_hint,
         caret: core.caret_world_rect(),
     }
 }
