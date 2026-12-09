@@ -164,13 +164,11 @@ fn main() {
             // 存在的理由是让 CI 能用 **ffprobe** 这种独立工具去判「产出的是不是
             // 合法 mp4」——单元测试只能查自己写的字节。
             "--record-selftest" => {
+                // 不吃下一个参数就能走：目录可选，缺省 record-out。
                 let dir = args
                     .get(i + 1)
                     .filter(|s| !s.starts_with("--"))
                     .map(std::path::PathBuf::from);
-                if dir.is_some() {
-                    i += 1;
-                }
                 let dir = dir.unwrap_or_else(|| std::path::PathBuf::from("record-out"));
                 let code = record_selftest(&dir);
                 std::process::exit(code);
