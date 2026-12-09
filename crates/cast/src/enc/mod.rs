@@ -11,7 +11,7 @@ use rustynote_foundation::{CodecPreference, QualityProfile};
 use crate::capture::CapturedFrame;
 use crate::err::CastError;
 
-pub use h264::H264Encoder;
+pub use h264::{annexb_to_nals, extract_sps_pps, nal_type, nals_to_avcc, H264Encoder};
 pub use intra::{Comp, IntraDecoder, IntraLosslessEncoder, INTRA_MAGIC};
 
 /// 编码器接口。
