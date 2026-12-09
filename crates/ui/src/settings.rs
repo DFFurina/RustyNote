@@ -20,7 +20,8 @@ pub fn show(ctx: &egui::Context, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, s
         .frame(widgets::card_frame(t))
         .show(ctx, |ui| body(ui, t, p, out, st));
     if !open {
-        st.settings_open = false;
+        // 只发意向：开关的真相源在 core（见 `UiCtx::settings_open` 的说明），
+        // 这里自己去改 `st.settings_open` 不会影响任何东西。
         out.push(UiAction::CloseSettings);
     }
 }
@@ -148,7 +149,6 @@ fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSt
     widgets::kv(ui, t, "License", "MIT");
     ui.add_space(t.gap);
     if ui.button(lang.t(TextKey::Close)).clicked() {
-        st.settings_open = false;
         out.push(UiAction::CloseSettings);
     }
 }

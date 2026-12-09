@@ -43,6 +43,11 @@ pub struct UiCtx<'a> {
     pub page_count: usize,
     pub present: bool,
     pub fullscreen: bool,
+    /// 设置窗口是否打开。**真相源在 core**：顶栏拿不到 `UiState`，只能发
+    /// `UiAction::OpenSettings` 这样的意向出去，由 core 改状态再从这里读回来。
+    /// （之前 ui 自己拿 `self.settings_open` 当条件，而没人能设它，
+    /// 结果是齿轮、Ctrl+, 、语言全部点了没反应。）
+    pub settings_open: bool,
     pub mirror: MirrorPanelState,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -425,7 +430,7 @@ impl UiState {
         toolbar::show_popups(ctx, &t, params, &mut out, self);
         close_popups_on_outside_click(ctx, self);
 
-        if self.settings_open {
+        if params.settings_open {
             settings::show(ctx, &t, params, &mut out, self);
         }
         if self.busy.is_some() {
@@ -442,8 +447,7 @@ impl UiState {
                 self.shape_open = false;
             } else if self.mirror_open {
                 self.mirror_open = false;
-            } else if self.settings_open {
-                self.settings_open = false;
+            } else if params.settings_open {
                 out.push(UiAction::CloseSettings);
             }
         }

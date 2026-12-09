@@ -1001,6 +1001,17 @@ impl App {
                         self.run_cmds(c2);
                     }
                 }
+                AppCmd::CaptureScreen => match rustynote_platform::capture::capture_display(0) {
+                    Ok(bmp) => {
+                        self.core.paste_image(bmp.width, bmp.height, &bmp.rgba);
+                        // 覆盖 paste_image 的「粘贴」提示：这里是截图
+                        self.core.toast("已截图到白板");
+                    }
+                    Err(e) => {
+                        // 无桌面会话（CI / 纯远程登录）时必然失败，说清楚而不是静默
+                        self.core.toast(format!("截图失败：{e}"));
+                    }
+                },
                 AppCmd::Quit => {
                     self.shutdown();
                     if let Some(w) = &self.window {
@@ -1600,6 +1611,7 @@ fn build_ui_ctx<'a>(
         page_count: status.page_count,
         present: status.present,
         fullscreen: status.fullscreen,
+        settings_open: core.settings_open,
         mirror,
         can_undo: status.can_undo,
         can_redo: status.can_redo,

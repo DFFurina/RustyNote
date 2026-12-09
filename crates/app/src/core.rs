@@ -46,6 +46,8 @@ pub enum AppCmd {
     Toast(String),
     /// 打开文件到资源库（图片/PDF）。
     ImportFile(PathBuf),
+    /// 抓一次主显示器屏幕，作为图片元素插到白板（「截图」按钮）。
+    CaptureScreen,
     /// 投屏。
     CastStart,
     CastStop,
@@ -122,6 +124,9 @@ pub struct AppCore {
     pub toast: Option<(String, f32)>,
     /// 展示模式（隐藏 UI 只留画布）。
     pub present: bool,
+    /// 设置窗口开关。放这里而不是 ui：顶栏拿不到 `UiState`，只能发
+    /// `UiAction::OpenSettings` 意向，由 core 改状态、ui 每帧读回去。
+    pub settings_open: bool,
     pub fullscreen: bool,
     pub lang: Lang,
     pub theme_dark: bool,
@@ -166,6 +171,7 @@ impl AppCore {
             file: None,
             toast: None,
             present: false,
+            settings_open: false,
             fullscreen: false,
             lang,
             theme_dark: dark,
@@ -414,13 +420,17 @@ impl AppCore {
             A::ExportPng => self.cmds.push(AppCmd::ExportPng(PathBuf::new())),
             A::ExportPdf => self.cmds.push(AppCmd::ExportPdf(PathBuf::new())),
             A::ImportFile => {
-                // 外壳负责弹框；这里只标记缩略图会变
-                self.cmds.push(AppCmd::InvalidateThumbs);
+                // 空路径是「让外壳去弹文件选择框」的约定（main.rs 收到空路径走 rfd）。
+                // 原来这里只推了个 InvalidateThumbs，什么都没导入——顶栏的「图片」
+                // 按钮点了没反应就是这个原因。
+                self.cmds.push(AppCmd::ImportFile(PathBuf::new()));
             }
             A::ImportImage => self.cmds.push(AppCmd::ImportFile(PathBuf::new())),
             A::InsertTable(rows, cols) => self.insert_table(rows as usize, cols as usize),
             A::InsertMindMap(branches) => self.insert_mindmap(branches as usize),
-            A::Screenshot => self.cmds.push(AppCmd::Toast(self.t(TextKey::Screenshot))),
+            // 截图：原来这里只弹一个写了「截图」二字的提示，等于按了没反应。
+            // 真正的抓屏交给外壳（platform 的 xcap 后端），core 只发命令。
+            A::Screenshot => self.cmds.push(AppCmd::CaptureScreen),
             A::CastStart => self.cmds.push(AppCmd::CastStart),
             A::CastStop => self.cmds.push(AppCmd::CastStop),
             A::CastConnect(device_id, pin) => {
@@ -478,7 +488,25 @@ impl AppCore {
                 self.scene.set_background_style(i, next);
                 self.thumbs.invalidate(i);
             }
-            A::OpenSettings | A::CloseSettings | A::About | A::SetLangSwap => {}
+            // 设置 / 关于 / 语言：原来这四个 arm 是空的（`=> {}`），
+            // 于是齿轮、Ctrl+, 、语言切换、关于全部点了没反应。
+            A::OpenSettings => self.settings_open = true,
+            A::CloseSettings => self.settings_open = false,
+            A::About => {
+                let v = rustynote_foundation::VERSION;
+                let m = format!("RustyNote v{v} · 离线白板");
+                self.toast(m);
+            }
+            A::SetLangSwap => {
+                self.lang = match self.lang {
+                    Lang::Zh => Lang::En,
+                    Lang::En => Lang::Zh,
+                };
+                self.cfg.lang = self.lang;
+                if let Err(e) = self.cfg.save() {
+                    log::warn!("写配置失败：{e}");
+                }
+            }
             A::Nothing => {}
             A::Exit => self.cmds.push(AppCmd::Quit),
         }
@@ -1763,6 +1791,44 @@ mod tests {
                 modifiers: 0,
             },
         }
+    }
+
+    #[test]
+    fn settings_open_and_lang_swap_are_wired() {
+        let mut c = core();
+        assert!(!c.settings_open);
+        c.apply_one(UiAction::OpenSettings);
+        assert!(c.settings_open, "齿轮/Ctrl+, 应该能打开设置窗口");
+        c.apply_one(UiAction::CloseSettings);
+        assert!(!c.settings_open, "设置窗口应该能关闭");
+
+        let before = c.lang;
+        c.apply_one(UiAction::SetLangSwap);
+        assert_ne!(c.lang, before, "语言应该真的切换");
+        assert_eq!(c.cfg.lang, c.lang, "切换后的语言要写回配置");
+    }
+
+    #[test]
+    fn import_file_button_asks_for_a_file() {
+        let mut c = core();
+        c.apply_one(UiAction::ImportFile);
+        let cmds = std::mem::take(&mut c.cmds);
+        assert!(
+            matches!(cmds.as_slice(), [AppCmd::ImportFile(p)] if p.as_os_str().is_empty()),
+            "「图片」按钮应推出一条空路径的导入命令（空路径 = 让外壳弹文件框）；\
+             原来它只推 InvalidateThumbs，所以点了没反应"
+        );
+    }
+
+    #[test]
+    fn screenshot_button_requests_a_capture() {
+        let mut c = core();
+        c.apply_one(UiAction::Screenshot);
+        let cmds = std::mem::take(&mut c.cmds);
+        assert!(
+            matches!(cmds.as_slice(), [AppCmd::CaptureScreen]),
+            "「截图」应发出抓屏命令；原来只弹了一个写着「截图」二字的提示，等于按了没反应"
+        );
     }
 
     #[test]
