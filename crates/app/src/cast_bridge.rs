@@ -521,6 +521,21 @@ mod tests {
     }
 
     #[test]
+    fn manual_device_uses_protocol_fixed_endpoints() {
+        let b = CastBridge::new(BridgeConfig::default());
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let d = b.manual_device(ip);
+        // 直连能成立的前提：信令/媒体端口与协议版本都是**协议固定**的常量，
+        // 所以不需要先发现对方就能连。这几条断言就是在钉住这个前提。
+        assert_eq!(d.addr, ip);
+        assert_eq!(d.port, rustynote_foundation::DEFAULT_SIGNAL_PORT);
+        assert_eq!(d.media_port, rustynote_foundation::DEFAULT_MEDIA_PORT);
+        assert_eq!(d.protocol, rustynote_foundation::PROTOCOL_VERSION);
+        assert_eq!(d.device_id, "manual:192.168.1.20");
+        assert!(d.need_pin, "直连也要走配对码校验");
+    }
+
+    #[test]
     fn snapshot_defaults_are_sane() {
         let s = CastSnapshot::default();
         assert_eq!(s.quality, QualityPreset::High);

@@ -224,6 +224,32 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut 
                         });
                     }
                     let _ = qr_content;
+
+                    // 直连兜底：教室 / 企业 WiFi 常把多播与广播关掉，那时上面
+                    // 那套自动发现收不到**任何**设备，二维码也扫不出东西来，
+                    // 只能手输对方地址。`manual:` 前缀是 core 侧约定的直连通道。
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(Extra::ManualIp.text(lang))
+                                .color(t.fg_dim)
+                                .size(t.font_small),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut st.manual_ip)
+                                .hint_text(Extra::ManualIpHint.text(lang))
+                                .desired_width(130.0)
+                                .char_limit(16),
+                        );
+                        if ui.button(Extra::Connect.text(lang)).clicked() {
+                            let ip = st.manual_ip.trim().to_string();
+                            if !ip.is_empty() {
+                                out.push(UiAction::CastConnect(
+                                    format!("manual:{ip}"),
+                                    st.pin_input.clone(),
+                                ));
+                            }
+                        }
+                    });
                 });
                 // 二维码：内容不变就不重建纹理。
                 let content = st.pairing_content(p);

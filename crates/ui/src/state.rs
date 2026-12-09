@@ -125,6 +125,9 @@ pub struct UiState {
 
     /// 配对码输入与已选设备。
     pub(crate) pin_input: String,
+    /// 手动直连的目标地址。多播/广播被禁时靠它——写不出二维码、也发现不到
+    /// 任何设备的网络里，只有手输对方 IP 能连上。
+    pub(crate) manual_ip: String,
     pub(crate) selected_device: Option<String>,
     pub(crate) host_only: bool,
     pub(crate) auto_quality_local: bool,
@@ -168,6 +171,7 @@ impl UiState {
             page_drag: None,
             page_drop: None,
             pin_input: String::new(),
+            manual_ip: String::new(),
             selected_device: None,
             host_only: true,
             auto_quality_local: true,
