@@ -115,6 +115,42 @@ pub struct CastBridge {
     hotspot_available: Option<bool>,
 }
 
+/// 画质阶梯（从低到高）。显式写出来，不依赖枚举的声明顺序——一共 **5** 档，
+/// 别漏了 `Medium`（`Ultra / High / Medium / Low / Minimal`）。
+const QUALITY_LADDER: [QualityPreset; 5] = [
+    QualityPreset::Minimal,
+    QualityPreset::Low,
+    QualityPreset::Medium,
+    QualityPreset::High,
+    QualityPreset::Ultra,
+];
+
+/// 按一次统计决定该不该换档；`None` = 维持现状。
+///
+/// 刻意带**滞回**：降档看「延迟 > 300ms 或丢包率 > 5%」，升档要求
+/// 「延迟 < 120ms **且**丢包率 < 1%」。中间那一段什么都不做——否则链路在
+/// 阈值附近抖动时会反复换档，画面比一直用低档还难看。
+fn pick_quality(s: &StatsReport, current: QualityPreset) -> Option<QualityPreset> {
+    let cur = s.quality.unwrap_or(current);
+    let sent = s.frames_sent.max(1) as f32;
+    let loss = s.frames_dropped as f32 / sent;
+    let idx = QUALITY_LADDER.iter().position(|q| *q == cur)?;
+
+    let next = if s.latency_ms_est > 300 || loss > 0.05 {
+        idx.saturating_sub(1)
+    } else if s.latency_ms_est < 120 && loss < 0.01 {
+        (idx + 1).min(QUALITY_LADDER.len() - 1)
+    } else {
+        return None;
+    };
+    let next = QUALITY_LADDER[next];
+    if next == cur {
+        None
+    } else {
+        Some(next)
+    }
+}
+
 impl CastBridge {
     pub fn new(cfg: BridgeConfig) -> Self {
         let mut snap = CastSnapshot::default();
@@ -420,6 +456,14 @@ impl CastBridge {
                         }
                         self.snap.packet_loss_hint = None;
                     }
+                    // 「自动画质」真正干活的地方。`auto_quality` 之前只是个标志位：
+                    // `set_auto_quality` 存它、界面读它显示，但**没有任何一处真的
+                    // 调质量**——开着自动画质和关着完全一样。
+                    if self.snap.auto_quality {
+                        if let Some(next) = pick_quality(&s, self.snap.quality) {
+                            self.set_quality(next);
+                        }
+                    }
                 }
                 CastEvent::RemoteInput(input) => {
                     // 反向控制：对端（手机）发来的按键/指针。是否允许由
@@ -523,6 +567,61 @@ fn thumb_rgba(src: &[u8], w: u32, h: u32, max_edge: u32) -> Option<(u32, u32, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_quality_steps_down_on_bad_link() {
+        let mut s = StatsReport {
+            frames_sent: 100,
+            frames_dropped: 20, // 丢包 20%
+            latency_ms_est: 400,
+            quality: Some(QualityPreset::High),
+            ..Default::default()
+        };
+        assert_eq!(
+            pick_quality(&s, QualityPreset::High),
+            Some(QualityPreset::Medium),
+            "弱网应降一档"
+        );
+
+        // 已经是底档就不动了
+        s.quality = Some(QualityPreset::Minimal);
+        assert_eq!(pick_quality(&s, QualityPreset::Minimal), None);
+    }
+
+    #[test]
+    fn adaptive_quality_steps_up_on_clean_link() {
+        let s = StatsReport {
+            frames_sent: 1000,
+            frames_dropped: 0,
+            latency_ms_est: 40,
+            quality: Some(QualityPreset::Low),
+            ..Default::default()
+        };
+        assert_eq!(
+            pick_quality(&s, QualityPreset::Low),
+            Some(QualityPreset::Medium),
+            "链路干净应升一档"
+        );
+    }
+
+    #[test]
+    fn adaptive_quality_has_hysteresis() {
+        // 延迟落在 120..300 之间、丢包也不高：属于「还行」，不该动档位。
+        // 没有这段滞回的话，链路在阈值附近抖动会让画面反复重编码，
+        // 看起来比一直用低档还差。
+        let s = StatsReport {
+            frames_sent: 100,
+            frames_dropped: 2,
+            latency_ms_est: 200,
+            quality: Some(QualityPreset::High),
+            ..Default::default()
+        };
+        assert_eq!(
+            pick_quality(&s, QualityPreset::High),
+            None,
+            "中间区间不动作"
+        );
+    }
 
     #[test]
     fn new_is_lazy_and_does_not_bind_ports() {
