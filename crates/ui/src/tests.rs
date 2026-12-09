@@ -408,6 +408,7 @@ fn ctx_for<'a>(devices: &'a [rustynote_cast::DeviceInfo]) -> crate::UiCtx<'a> {
         page_count: 3,
         present: false,
         fullscreen: false,
+        settings_open: true,
         mirror: MirrorPanelState {
             state: MirrorState::Streaming,
             pin: "246813".into(),

@@ -11,11 +11,9 @@ description = "RustyNote 界面层：egui 工具栏、页面缩略图、投屏�
 [dependencies]
 rustynote-foundation = { workspace = true }
 rustynote-cast = { workspace = true }
-rustynote-platform = { workspace = true }
 egui = { workspace = true }
 log = { workspace = true }
 qrcode = { workspace = true }
-image = { workspace = true }
 
 [lints]
 workspace = true
