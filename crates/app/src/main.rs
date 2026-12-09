@@ -99,7 +99,16 @@ fn bench_interaction(rounds: u32) -> i32 {
     let rounds = rounds.clamp(1, 200);
     let mut scene = Scene::new();
 
-    let avg = |total: std::time::Duration| -> f64 { total.as_secs_f64() * 1000.0 / rounds as f64 };
+    // 单位一律毫秒：`as_secs_f64() * 1000.0` 得到的**本来就是毫秒**，
+    // 我第一版把标签写成 `_us`，读起来差一千倍。名字里带 ms 是为了不再犯。
+    fn per(total: std::time::Duration, rounds: u32) -> f64 {
+        total.as_secs_f64() * 1000.0 / rounds.max(1) as f64
+    }
+    // 一次性操作（表格、思维导图、导出…）**不该除次数**——那会得出
+    // 「整张 4x6 表格 0 毫秒」这种笑话。
+    fn once(total: std::time::Duration) -> f64 {
+        total.as_secs_f64() * 1000.0
+    }
 
     // 1) 建形状（`add_shape` 每次都会记一条历史，所以这同时压了历史模块）
     let t = std::time::Instant::now();
@@ -113,7 +122,7 @@ fn bench_interaction(rounds: u32) -> i32 {
             None,
         );
     }
-    let shape_us = avg(t.elapsed());
+    let shape_us = per(t.elapsed(), rounds);
 
     // 2) 表格（一次 with_page_change 里塞 rows*cols 个格子）
     let t = std::time::Instant::now();
@@ -124,7 +133,7 @@ fn bench_interaction(rounds: u32) -> i32 {
         Rgba::BLACK,
         1.0,
     );
-    let table_us = avg(t.elapsed()) * rounds as f64;
+    let table_us = once(t.elapsed());
 
     // 3) 思维导图（RoundRect 节点 + 连接线）
     let t = std::time::Instant::now();
@@ -134,19 +143,19 @@ fn bench_interaction(rounds: u32) -> i32 {
         Rgba::BLACK,
         Some(Rgba::WHITE),
     );
-    let mindmap_us = avg(t.elapsed()) * rounds as f64;
+    let mindmap_us = once(t.elapsed());
 
     // 4) 撤销 / 重做（每次都是整条历史的头部操作）
     let t = std::time::Instant::now();
     for _ in 0..rounds {
         let _ = scene.undo();
     }
-    let undo_us = avg(t.elapsed());
+    let undo_us = per(t.elapsed(), rounds);
     let t = std::time::Instant::now();
     for _ in 0..rounds {
         let _ = scene.redo();
     }
-    let redo_us = avg(t.elapsed());
+    let redo_us = per(t.elapsed(), rounds);
 
     // 5) 导出（PNG / PDF）与存盘、读回
     let dir = std::env::temp_dir().join(format!("rn_bench_{}", std::process::id()));
