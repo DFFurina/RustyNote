@@ -196,6 +196,31 @@ fn main() {
                 };
                 std::process::exit(probe_enbx(&p));
             }
+            // 从希沃课件里解出图片素材。内容 XML 的 schema 还没吃透，但图片是
+            // 自解释的——让老师至少能把课件里的素材拿出来用。
+            "--extract-enbx" => {
+                let (Some(src), Some(dst)) = (
+                    args.get(i + 1).map(std::path::PathBuf::from),
+                    args.get(i + 2).map(std::path::PathBuf::from),
+                ) else {
+                    println!("用法：rustynote --extract-enbx <课件.enbx> <输出目录>");
+                    std::process::exit(2);
+                };
+                match rustynote_scene::enbx::extract_assets(&src, &dst) {
+                    Ok((n, bytes)) => {
+                        println!(
+                            "[enbx] 解出 {n} 个图片（{} KB）→ {}",
+                            bytes / 1024,
+                            dst.display()
+                        );
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        println!("[enbx] 解不出来：{e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--cast-host" => {
                 println!("无界面投屏接收请使用命令行工具：rnote cast-host");
                 return;

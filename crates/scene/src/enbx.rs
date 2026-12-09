@@ -297,6 +297,65 @@ pub fn read_relationships(path: &Path) -> Result<Vec<(String, Vec<Relationship>)
     Ok(out)
 }
 
+/// 把课件里的**图片资源**解出来写到 `out_dir`，返回 `(文件数, 总字节)`。
+///
+/// 用途很直接：老师手上的课件里那堆素材，至少能拿出来用。
+///
+/// 只取图片是有意的——内容 XML 的 schema 还没吃透，解出来也读不懂；而图片是
+/// 自解释的，解开就能看。**路径做了防穿越**（条目名不许带 `..` 或绝对路径），
+/// 因为 ZIP 条目名来自文件本身，不能当可信输入。
+pub fn extract_assets(path: &Path, out_dir: &Path) -> Result<(usize, u64)> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| SceneError::Zip(format!("打开 {} 失败：{e}", path.display())))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| SceneError::Zip(e.to_string()))?;
+
+    // 先挑出要解哪些，避免边遍历边建目录
+    let targets: Vec<(usize, String)> = (0..zip.len())
+        .filter_map(|i| zip.by_index(i).ok().map(|f| (i, f.name().to_string())))
+        .filter(|(_, n)| classify(n) == EntryKind::Image && safe_entry_name(n))
+        .collect();
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| SceneError::Zip(format!("创建 {} 失败：{e}", out_dir.display())))?;
+
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for (idx, name) in targets {
+        let mut f = zip
+            .by_index(idx)
+            .map_err(|e| SceneError::Zip(e.to_string()))?;
+        // 拍平目录层级，只留文件名——顺带彻底避开路径拼接问题
+        let flat = name
+            .rsplit('/')
+            .next()
+            .unwrap_or("asset")
+            .replace('\\', "_");
+        let dest = out_dir.join(format!("{count:04}_{flat}"));
+        let mut buf = Vec::new();
+        if f.read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        if std::fs::write(&dest, &buf).is_ok() {
+            count += 1;
+            bytes += buf.len() as u64;
+        }
+    }
+    Ok((count, bytes))
+}
+
+/// 条目名是否安全（不含路径穿越、不是绝对路径）。
+fn safe_entry_name(name: &str) -> bool {
+    if name.starts_with('/') || name.starts_with('\\') {
+        return false;
+    }
+    // 盘符形式 `C:` 也拒掉
+    if name.len() >= 2 && name.as_bytes()[1] == b':' {
+        return false;
+    }
+    !name.split(['/', '\\']).any(|seg| seg == ".." || seg == ".")
+}
+
 /// 探测一个 `.enbx`（或 `.enb`）文件。
 pub fn probe(path: &Path) -> Result<EnbxProbe> {
     let file = std::fs::File::open(path)
@@ -501,6 +560,38 @@ mod tests {
             Some("7.8.9")
         );
         assert_eq!(pick_document_version("<Nothing/>"), None);
+    }
+
+    #[test]
+    fn extract_assets_writes_images_flat() {
+        let p = tmp("extract");
+        make_opc(&p, true);
+        let out = std::env::temp_dir().join(format!("rn_enbx_out_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let (n, bytes) = extract_assets(&p, &out).unwrap();
+        assert_eq!(n, 1, "样本里只有一张图片");
+        assert!(bytes > 0);
+        let files: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert!(
+            files[0].ends_with("thumb.png"),
+            "目录层级应被拍平，实际 {files:?}"
+        );
+        let _ = std::fs::remove_dir_all(&out);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn safe_entry_name_blocks_traversal() {
+        assert!(safe_entry_name("assets/thumb.png"));
+        assert!(!safe_entry_name("../evil.png"));
+        assert!(!safe_entry_name("a/../../evil.png"));
+        assert!(!safe_entry_name("/etc/passwd"));
+        assert!(!safe_entry_name("C:/windows/x.png"));
     }
 
     #[test]
