@@ -16,6 +16,7 @@ mod cast_bridge;
 mod config;
 mod core;
 mod input;
+mod mp4;
 mod recorder;
 mod thumbs;
 mod tools;
