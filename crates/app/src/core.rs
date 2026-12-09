@@ -1139,10 +1139,10 @@ impl AppCore {
         // 1) 手柄
         if let Some(b) = self.scene.selection_bounds() {
             if let Some(h) = hit_handle(b, world, 7.0, self.view.t.scale) {
-                if h == Handle::Rotate {
-                    // 旋转目前只对图形生效，简化为不做旋转（保持稳定）
-                    return;
-                }
+                // 旋转手柄也走 Transform 会话，只是在 on_move 里改角度而不是尺寸。
+                // 之前这里直接 return（「旋转目前只对图形生效，简化为不做旋转」），
+                // 但渲染层其实一直在用 ShapeElement.rotation 真画
+                // （gpu.rs 的 rotate_batch、soft.rs 的 rot_pt），只是没人能改它。
                 self.session = Session::Transform {
                     handle: h,
                     orig: b,
@@ -1381,6 +1381,27 @@ impl AppCore {
                 start,
                 ..
             } => {
+                // 旋转：不改尺寸，改「绕选区中心转了多少度」。
+                if handle == Handle::Rotate {
+                    let c = orig.center();
+                    let a0 = (start.y - c.y).atan2(start.x - c.x);
+                    let a1 = (world.y - c.y).atan2(world.x - c.x);
+                    let mut angle = a1 - a0;
+                    if mods.shift {
+                        // Shift 吸附到 15°
+                        let step = std::f32::consts::PI / 12.0;
+                        angle = (angle / step).round() * step;
+                    }
+                    self.session = Session::Transform {
+                        handle,
+                        orig,
+                        start,
+                        current: world,
+                        rotation: angle,
+                    };
+                    self.apply_rotation(angle);
+                    return;
+                }
                 let delta = world.sub(start);
                 let nb = resize_rect(orig, handle, delta, 4.0, mods.shift);
                 let d = Point::new(
@@ -1428,6 +1449,17 @@ impl AppCore {
     }
 
     /// 把包围盒变化映射到选中元素：目前支持平移 + 等比缩放（图形/图片/文字）。
+    /// 把选中元素的旋转角设为 `angle`（弧度）。
+    ///
+    /// 绕**元素自身中心**转——渲染层就是这么画的（GPU 走
+    /// `rotate_batch(fb, s.rect, s.rotation)`，软渲染走 `rot_pt(p, ctr, ..)`
+    /// 且 `ctr` 取自 rect）。多选时每个元素各自转、不是整体转；这是刻意的：
+    /// 简单可预测，不会因为选区形状变化而跳。只有 `ShapeElement` 有 rotation
+    /// 字段（图片/文字没有），所以这里走 `selection_shape_mut`。
+    fn apply_rotation(&mut self, angle: f32) {
+        self.scene.selection_shape_mut(|s| s.rotation = angle);
+    }
+
     fn apply_transform(&mut self, from: Rect, to: Rect, delta: Point) {
         if from.width() < 0.01 || from.height() < 0.01 {
             return;
@@ -2029,6 +2061,64 @@ mod tests {
         c.apply_one(UiAction::SetLangSwap);
         assert_ne!(c.lang, before, "语言应该真的切换");
         assert_eq!(c.cfg.lang, c.lang, "切换后的语言要写回配置");
+    }
+
+    #[test]
+    fn rotation_handle_turns_shapes() {
+        let mut c = core();
+        let id = c.scene.add_shape(
+            ShapeKind::Rect,
+            Rect::new(100.0, 100.0, 200.0, 200.0),
+            Rgba::BLACK,
+            2.0,
+            None,
+        );
+        c.scene.select(vec![id.as_str().to_string()]);
+
+        let q = std::f32::consts::FRAC_PI_4;
+        c.apply_rotation(q);
+        let rot = c
+            .scene
+            .current_page()
+            .elements
+            .iter()
+            .find_map(|e| match &e.body {
+                ElementBody::Shape(s) => Some(s.rotation),
+                _ => None,
+            })
+            .expect("应能找到那个形状");
+        assert!((rot - q).abs() < 1e-5, "旋转角应写入形状，实际 {rot}");
+    }
+
+    #[test]
+    fn rotation_skips_locked_shape() {
+        let mut c = core();
+        let id = c
+            .scene
+            .add_shape(
+                ShapeKind::Rect,
+                Rect::new(0.0, 0.0, 50.0, 50.0),
+                Rgba::BLACK,
+                2.0,
+                None,
+            )
+            .as_str()
+            .to_string();
+        c.scene.select(vec![id]);
+        c.scene.toggle_lock_selection();
+        c.apply_rotation(1.0);
+
+        let rot = c
+            .scene
+            .current_page()
+            .elements
+            .iter()
+            .find_map(|e| match &e.body {
+                ElementBody::Shape(s) => Some(s.rotation),
+                _ => None,
+            })
+            .expect("应能找到那个形状");
+        assert_eq!(rot, 0.0, "锁定的元素不该被转动");
     }
 
     #[test]

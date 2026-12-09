@@ -1511,7 +1511,8 @@ impl Scene {
         let mut done = false;
         self.with_page_change(|page, b| {
             for e in page.elements.iter_mut() {
-                if !ids.iter().any(|i| i == e.id().as_str()) {
+                // 锁定元素跳过——与 `transform_selection` 的判定保持一致
+                if !ids.iter().any(|i| i == e.id().as_str()) || e.meta.locked {
                     continue;
                 }
                 let old = e.clone();
