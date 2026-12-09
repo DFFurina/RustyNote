@@ -58,6 +58,8 @@ fn extra_text_bilingual_and_quality_labels() {
         Extra::Preview,
         Extra::Auto,
         Extra::HotspotOff,
+        // 顶栏插入项用的，2026-12 新增
+        Extra::Image,
     ] {
         assert!(!e.zh().is_empty());
         assert!(!e.en().is_empty());
