@@ -1,0 +1,81 @@
+name: Cast E2E
+
+# 投屏是这个项目的重点，而「发现 → 配对 → 编码 → 传输 → 解码」这条整链路
+# 只有跑两个真进程才验证得到：`crates/cast` 的 95 个单元测试覆盖协议各层，
+# `tests/e2e.rs` 覆盖同进程端到端，但多播发现 + 信令 + 分片媒体 + openh264
+# 编解码连起来是什么样，只有真进程跑得出来。
+#
+# 全程局域网内（多播 239.255.71.10 + 广播、TCP 47110、UDP 47111），
+# 不依赖外网——正是「离线 / 热点直连」要保证的性质。
+# 发送端用 `--source test`（合成图），不需要桌面会话。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  loopback:
+    name: ${{ matrix.os }} / cast loopback
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装 Linux 依赖（openh264 构建需要 nasm，采集需要各系统库）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libssl-dev libasound2-dev \
+            libudev-dev pkg-config libxcb1-dev libxcb-randr0-dev \
+            libxcb-shm0-dev libpipewire-0.3-dev libspa-0.2-dev nasm \
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev \
+            libgbm-dev libdrm-dev
+          sudo apt-get install -y libwayland-egl-backend-dev || echo "跳过"
+
+      - name: 缓存 cargo 与 target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cast-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cast-cargo-
+
+      - name: 构建 rnote
+        run: cargo build --release -p rustynote-cli
+
+      - name: 投屏回环（Linux）
+        if: runner.os == 'Linux'
+        run: python3 tools/cast_loopback.py --exe target/release/rnote --out cast-loopback-out
+
+      - name: 投屏回环（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tools/cast_loopback.py --exe target/release/rnote.exe --out cast-loopback-out
+
+      - name: 上传回环产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cast-loopback-${{ runner.os }}
+          path: cast-loopback-out/
+          if-no-files-found: warn
