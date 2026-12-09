@@ -128,7 +128,12 @@ fn bench_interaction(rounds: u32) -> i32 {
 
     // 3) 思维导图（RoundRect 节点 + 连接线）
     let t = std::time::Instant::now();
-    scene.insert_mindmap(4);
+    scene.insert_mindmap(
+        rustynote_foundation::Point::new(700.0, 300.0),
+        4,
+        Rgba::BLACK,
+        Some(Rgba::WHITE),
+    );
     let mindmap_us = avg(t.elapsed()) * rounds as f64;
 
     // 4) 撤销 / 重做（每次都是整条历史的头部操作）
