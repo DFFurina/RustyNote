@@ -81,6 +81,118 @@ fn probe_enbx(path: &std::path::Path) -> i32 {
     }
 }
 
+/// 交互基准：压模型层与序列化，回答「进门之后做事快不快」。返回进程退出码。
+///
+/// `--bench-startup` 只回答「能不能快速进门」。目标是「使用流畅」，而这一半
+/// 一直没测过——所以这里把常见的重活各压一遍，打印一行机器可解析的数：
+///
+/// ```text
+/// [bench] shape_us=.. table_us=.. mindmap_us=.. undo_us=.. redo_us=.. png_ms=.. pdf_ms=.. save_ms=.. load_ms=..
+/// ```
+///
+/// 不建窗口：要测的是模型与序列化，而渲染那半有 GPU、另有 GUI 自测覆盖。
+/// 取 `rounds` 次的**平均**，避免被单次抖动带偏。
+fn bench_interaction(rounds: u32) -> i32 {
+    use rustynote_foundation::{Rgba, ShapeKind};
+    use rustynote_scene::scene::Scene;
+
+    let rounds = rounds.clamp(1, 200);
+    let mut scene = Scene::new();
+
+    let avg = |total: std::time::Duration| -> f64 { total.as_secs_f64() * 1000.0 / rounds as f64 };
+
+    // 1) 建形状（`add_shape` 每次都会记一条历史，所以这同时压了历史模块）
+    let t = std::time::Instant::now();
+    for i in 0..rounds {
+        let x = (i % 20) as f32 * 30.0;
+        scene.add_shape(
+            ShapeKind::Rect,
+            rustynote_foundation::Rect::new(x, 0.0, 24.0, 24.0),
+            Rgba::BLACK,
+            2.0,
+            None,
+        );
+    }
+    let shape_us = avg(t.elapsed());
+
+    // 2) 表格（一次 with_page_change 里塞 rows*cols 个格子）
+    let t = std::time::Instant::now();
+    scene.insert_table(
+        rustynote_foundation::Rect::new(0.0, 200.0, 600.0, 400.0),
+        4,
+        6,
+        Rgba::BLACK,
+        1.0,
+    );
+    let table_us = avg(t.elapsed()) * rounds as f64;
+
+    // 3) 思维导图（RoundRect 节点 + 连接线）
+    let t = std::time::Instant::now();
+    scene.insert_mindmap(4);
+    let mindmap_us = avg(t.elapsed()) * rounds as f64;
+
+    // 4) 撤销 / 重做（每次都是整条历史的头部操作）
+    let t = std::time::Instant::now();
+    for _ in 0..rounds {
+        let _ = scene.undo();
+    }
+    let undo_us = avg(t.elapsed());
+    let t = std::time::Instant::now();
+    for _ in 0..rounds {
+        let _ = scene.redo();
+    }
+    let redo_us = avg(t.elapsed());
+
+    // 5) 导出（PNG / PDF）与存盘、读回
+    let dir = std::env::temp_dir().join(format!("rn_bench_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let opts = rustynote_scene::ExportOptions::default();
+
+    let t = std::time::Instant::now();
+    let png = rustynote_scene::export_png(&scene, 0, &opts);
+    let png_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let png_kb = png.as_ref().map(|b| b.len() / 1024).unwrap_or(0);
+
+    let t = std::time::Instant::now();
+    let pdf = rustynote_scene::export_pdf(&scene, &opts, 85, 96.0);
+    let pdf_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    let deck = dir.join("bench.rnote");
+    let t = std::time::Instant::now();
+    let saved = rustynote_scene::rnote_file::save(&scene, &deck);
+    let save_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let file_kb = std::fs::metadata(&deck)
+        .map(|m| m.len() / 1024)
+        .unwrap_or(0);
+
+    let t = std::time::Instant::now();
+    let loaded = rustynote_scene::rnote_file::load(&deck, None);
+    let load_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "[bench] rounds={rounds} shape_us={shape_us:.1} table_us={table_us:.0} \
+         mindmap_us={mindmap_us:.0} undo_us={undo_us:.1} redo_us={redo_us:.1} \
+         png_ms={png_ms:.1}({png_kb}KB) pdf_ms={pdf_ms:.1} save_ms={save_ms:.1}({file_kb}KB) \
+         load_ms={load_ms:.1}"
+    );
+    let ok = png.is_ok() && pdf.is_ok() && saved.is_ok() && loaded.is_ok();
+    if !ok {
+        println!(
+            "[bench] 有步骤失败：png={:?} pdf={:?} save={:?} load={:?}",
+            png.err(),
+            pdf.err(),
+            saved.err(),
+            loaded.err().map(|e| e.to_string())
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if ok {
+        0
+    } else {
+        1
+    }
+}
+
 /// 录制自测：录一段合成动画并写成 mp4。返回进程退出码。
 ///
 /// 不建窗口，因为它要能在**没有桌面会话**的环境里跑（CI 的容器），而且它要验的
@@ -174,6 +286,15 @@ fn main() {
             // 就退出。目标里「启动迅速」是硬要求，这个数就是它的证据。
             "--bench-startup" => {
                 bench_startup = true;
+            }
+            // 交互基准：压模型层与序列化。`--bench-startup` 只回答「进门快不快」，
+            // 这里回答「进门之后做事快不快」——目标里「使用流畅」的后一半。
+            "--bench-interaction" => {
+                let rounds = args
+                    .get(i + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(30);
+                std::process::exit(bench_interaction(rounds));
             }
             // 录制自测：不建窗口，直接录一段合成动画写成 mp4 后退出。
             // 存在的理由是让 CI 能用 **ffprobe** 这种独立工具去判「产出的是不是

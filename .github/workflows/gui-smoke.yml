@@ -93,6 +93,11 @@ jobs:
           # 启动耗时：只作趋势参考（CI 是软件渲染 + 共享 runner，绝对值不代表真机）
           ./target/release/rustynote --bench-startup 2>&1 | tee smoke-out/startup.log \
             | grep -F '[startup]' || true
+          # 交互基准：`--bench-startup` 只回答「进门快不快」，这一步回答
+          # 「进门之后做事快不快」——目标里「使用流畅」的另一半。
+          # 同样是趋势参考，不设阈值（共享 runner 抖得厉害）。
+          ./target/release/rustynote --bench-interaction 30 2>&1 | tee bench.log \
+            | grep -F '[bench]' || true
           # 录制自测 + 用独立工具校验产物。这一步是关键：mp4 是我们自己按
           # ISO/IEC 14496-12 拼的 box，单元测试只能查自己写的字节，
           # 只有 ffprobe 这种第三方实现能判「它到底是不是合法 mp4」。
