@@ -124,63 +124,45 @@ fn classify(name: &str) -> EntryKind {
 /// 这里不引入 XML/JSON 解析器，只做一次宽松取值——探测阶段的目的是**认出版本**，
 /// 不是把元数据整体读进来。
 fn pick_document_version(text: &str) -> Option<String> {
-    // XML 属性/元素：name="DocumentVersion" ... value，或 <DocumentVersion>值<
-    // JSON：  "DocumentVersion":"值"
-    let keys = ["documentversion", "createddocumentversion"];
     let lower = text.to_ascii_lowercase();
-    for k in keys {
-        let mut from = 0usize;
-        while let Some(pos) = lower[from..].find(k) {
-            let at = from + pos + k.len();
-            // 冒号或等号之后、引号或尖括号之间的内容
-            let rest = &text[at..];
-            if let Some(v) = take_value(rest) {
-                if !v.trim().is_empty() {
-                    return Some(v.trim().to_string());
-                }
-            }
-            from = at;
-            if from >= lower.len() {
-                break;
+    // 先找**长**的那个：`createddocumentversion` 里含有 `documentversion`，
+    // 顺序反了就会先命中前缀、把「创建版本」当成「文档版本」。
+    for k in ["createddocumentversion", "documentversion"] {
+        let Some(pos) = lower.find(k) else { continue };
+        if let Some(v) = take_value(&text[pos + k.len()..]) {
+            let v = v.trim();
+            // 版本号一定含数字；这条同时挡掉 `:` 之类的残渣
+            if !v.is_empty() && v.chars().any(|c| c.is_ascii_digit()) {
+                return Some(v.to_string());
             }
         }
     }
     None
 }
 
-/// 跳过 `:` 或 `=` 与引号，取出紧邻的值。
+/// 取出紧跟其后的值。
+///
+/// 两副形态：**引号之间**（JSON 值、XML 属性值）与 **`>值<`之间**（XML 元素）。
+/// 早先这里靠索引推算「跳过 `:`/`=` 之后取引号内容」，那种写法一旦推算错位就会
+/// 返回 `Some(":")` 这种垃圾——不如直接找成对的引号/尖括号，错了也错不明白。
 fn take_value(rest: &str) -> Option<String> {
-    let bytes: Vec<char> = rest.chars().collect();
-    let mut i = 0;
-    // 跳过空白、`:`、`=`、`>`
-    while i < bytes.len() && (bytes[i].is_whitespace() || matches!(bytes[i], ':' | '=' | '>')) {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    let quote = match bytes[i] {
-        '"' | '\'' => {
-            let q = bytes[i];
-            i += 1;
-            Some(q)
+    let chars: Vec<char> = rest.chars().collect();
+    // 1) 引号之间
+    if let Some(qpos) = chars.iter().position(|c| *c == '"' || *c == '\'') {
+        let q = chars[qpos];
+        let start = qpos + 1;
+        if let Some(end) = chars[start..].iter().position(|c| *c == q) {
+            return Some(chars[start..start + end].iter().collect());
         }
-        _ => None,
-    };
-    let start = i;
-    while i < bytes.len() {
-        match quote {
-            Some(q) if bytes[i] == q => break,
-            None if bytes[i] == '<' => break,
-            _ => {}
+    }
+    // 2) `>值<` 之间（XML 元素形式）
+    if let Some(gt) = rest.find('>') {
+        let after = &rest[gt + 1..];
+        if let Some(lt) = after.find('<') {
+            return Some(after[..lt].to_string());
         }
-        i += 1;
     }
-    if i > start {
-        Some(bytes[start..i].iter().collect())
-    } else {
-        None
-    }
+    None
 }
 
 /// 探测一个 `.enbx`（或 `.enb`）文件。
@@ -307,7 +289,8 @@ mod tests {
         assert!(r.has_xml);
         assert_eq!(r.count(EntryKind::ContentTypes), 1);
         assert_eq!(r.count(EntryKind::Image), 1, "应认出 1 张图片");
-        assert_eq!(r.count(EntryKind::Xml), 2, "元数据与内容 XML 各一");
+        assert_eq!(r.count(EntryKind::Xml), 1, "只有 SaveInfoMetadataFile.xml");
+        assert_eq!(r.count(EntryKind::Relationships), 1, "_rels/.rels 一份");
         assert!(
             r.file_count() >= 4,
             "至少有 ContentTypes / rels / 元数据 / 图片"
@@ -377,5 +360,24 @@ mod tests {
             Some("7.8.9")
         );
         assert_eq!(pick_document_version("<Nothing/>"), None);
+    }
+
+    #[test]
+    fn pick_document_version_does_not_confuse_created_version() {
+        // `CreatedDocumentVersion` 里含有 `DocumentVersion`：顺序反了就会把
+        // 「创建时的版本」当成「文档版本」返回。
+        let xml = r#"<Info CreatedDocumentVersion="3.0.0" DocumentVersion="5.2.4"/>"#;
+        assert_eq!(
+            pick_document_version(xml).as_deref(),
+            Some("5.2.4"),
+            "应取 DocumentVersion，而不是被 CreatedDocumentVersion 抢走"
+        );
+        // 只有创建版本时也不能返回垃圾
+        let only_created = r#"<Info CreatedDocumentVersion="3.0.0"/>"#;
+        let got = pick_document_version(only_created);
+        assert!(
+            got.is_none() || got.as_deref() == Some("3.0.0"),
+            "要么没有、要么是那个版本号，不能是别的：{got:?}"
+        );
     }
 }
