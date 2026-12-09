@@ -35,6 +35,53 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId};
 
+/// 录制自测：录一段合成动画并写成 mp4。返回进程退出码。
+///
+/// 不建窗口，因为它要能在**没有桌面会话**的环境里跑（CI 的容器），而且它要验的
+/// 就是 `Recorder` 本身。真正的价值在于：CI 拿到产物后可以用 **ffprobe** 这种
+/// 独立工具去判「是不是合法 mp4」——单元测试只能查自己写的字节。
+fn record_selftest(dir: &std::path::Path) -> i32 {
+    let mut r = crate::recorder::Recorder::new();
+    if let Err(e) = r.start(dir.to_path_buf()) {
+        println!("[record] 启动失败：{e}");
+        return 1;
+    }
+    let (w, h) = (320u32, 240u32);
+    // 造一段**有运动**的动画：编码器对整帧不变的画面会跳过，得有真实变化。
+    for i in 0..12u32 {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let k = ((y * w + x) * 4) as usize;
+                let bar = (x + i * 12) % w < 40;
+                px[k] = if bar { 240 } else { 40 };
+                px[k + 1] = (y % 256) as u8;
+                px[k + 2] = (x % 256) as u8;
+                px[k + 3] = 255;
+            }
+        }
+        r.push_frame(w, h, &px);
+        std::thread::sleep(std::time::Duration::from_millis(110));
+    }
+    let stopped = r.stop();
+    let errs = r.errors();
+    if stopped.is_none() {
+        println!("[record] 录制未启动");
+        return 1;
+    }
+    match r.output_path() {
+        Some(p) if p.exists() => {
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            println!("[record] ok path={} bytes={size}", p.display());
+            0
+        }
+        _ => {
+            println!("[record] 没有产出文件：{errs:?}");
+            1
+        }
+    }
+}
+
 fn main() {
     // 进程起点。必须放在**最前面**：`App.startup_at` 是 App 构造时才取的，
     // 它之后才有意义（缩略图限速把它当时间基准），但它**不包含**配置读取、
@@ -81,6 +128,21 @@ fn main() {
             // 就退出。目标里「启动迅速」是硬要求，这个数就是它的证据。
             "--bench-startup" => {
                 bench_startup = true;
+            }
+            // 录制自测：不建窗口，直接录一段合成动画写成 mp4 后退出。
+            // 存在的理由是让 CI 能用 **ffprobe** 这种独立工具去判「产出的是不是
+            // 合法 mp4」——单元测试只能查自己写的字节。
+            "--record-selftest" => {
+                let dir = args
+                    .get(i + 1)
+                    .filter(|s| !s.starts_with("--"))
+                    .map(std::path::PathBuf::from);
+                if dir.is_some() {
+                    i += 1;
+                }
+                let dir = dir.unwrap_or_else(|| std::path::PathBuf::from("record-out"));
+                let code = record_selftest(&dir);
+                std::process::exit(code);
             }
             "--cast-host" => {
                 println!("无界面投屏接收请使用命令行工具：rnote cast-host");

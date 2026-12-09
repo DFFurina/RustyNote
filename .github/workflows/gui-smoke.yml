@@ -93,9 +93,19 @@ jobs:
           # 启动耗时：只作趋势参考（CI 是软件渲染 + 共享 runner，绝对值不代表真机）
           ./target/release/rustynote --bench-startup 2>&1 | tee smoke-out/startup.log \
             | grep -F '[startup]' || true
+          # 录制自测 + 用独立工具校验产物。这一步是关键：mp4 是我们自己按
+          # ISO/IEC 14496-12 拼的 box，单元测试只能查自己写的字节，
+          # 只有 ffprobe 这种第三方实现能判「它到底是不是合法 mp4」。
+          ./target/release/rustynote --record-selftest record-out 2>&1 | tee record.log
+          grep -qF '[record] ok' record.log
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=codec_name,width,height,nb_frames \
+            -of default=noprint_wrappers=1 record-out/recording.mp4
           # 截一张窗口图给人看（失败不影响结论）
           import -display :99 -window root smoke-out/screen.png || true
-          ls -la smoke-out/
+          ls -la smoke-out/ record-out/
           exit $code
 
       - name: 跑 GUI 自测（Windows）
