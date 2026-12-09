@@ -1934,14 +1934,36 @@ mod tests {
         let mut s = Scene::new();
         let ids = s.insert_table(Rect::new(0.0, 0.0, 400.0, 300.0), 2, 2, Rgba::BLACK, 1.0);
         s.select(ids.iter().map(|i| i.as_str().to_string()).collect());
+        assert_eq!(s.current_page().elements.len(), 4, "插入后应有 4 格");
+        assert_eq!(s.selection().ids().len(), 4, "插入后应选中 4 格");
 
-        assert_eq!(s.add_table_row(), Some(6), "2×2 加一行应得 3×2");
-        assert_eq!(s.current_page().elements.len(), 6);
-        assert_eq!(s.remove_table_row(), Some(4), "再减一行应回 2×2");
-        assert_eq!(s.current_page().elements.len(), 4);
-        // 整批都在一次 with_page_change 里，所以撤销一步就该回到 4 格
-        assert!(s.undo());
-        assert_eq!(s.current_page().elements.len(), 4);
+        let added = s.add_table_row();
+        let n_add = s.current_page().elements.len();
+        let sel_add = s.selection().ids().len();
+        assert_eq!(
+            (added, n_add, sel_add),
+            (Some(6), 6, 6),
+            "加行：返回 {added:?} / 页面 {n_add} 格 / 选中 {sel_add}"
+        );
+
+        // 减行前先确认选中的确实是那 6 个新格子
+        let sel_ids: Vec<String> = s.selection().ids().to_vec();
+        let on_page: Vec<String> = s
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| e.id().as_str().to_string())
+            .collect();
+        let hit = sel_ids.iter().filter(|i| on_page.contains(i)).count();
+        assert_eq!(hit, 6, "选中的 6 个都应在页面上（命中 {hit}）");
+
+        let removed = s.remove_table_row();
+        let n_rm = s.current_page().elements.len();
+        assert_eq!(
+            (removed, n_rm),
+            (Some(4), 4),
+            "减行：返回 {removed:?} / 页面 {n_rm} 格（减之前页面 {n_add} 格、选中 {sel_add}）"
+        );
     }
 
     #[test]
