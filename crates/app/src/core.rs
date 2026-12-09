@@ -106,6 +106,8 @@ pub struct StatusInfo {
     pub text_italic: bool,
     pub text_underline: bool,
     pub text_align: rustynote_foundation::TextAlign,
+    /// 当前形状填充档（UI 用来显示填充按钮的选中态）。
+    pub shape_fill: Option<Rgba>,
 }
 /// 选区层级调整的四种步进。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,9 @@ pub struct AppCore {
     // ---- 工具 ----
     pub tool: Tool,
     pub pen: PenStyle,
+    /// 形状填充色。`None` = 只描边（默认）；`Some` = 实心填充。
+    /// 一直是 `None` 硬编码，所以填充功能「内核支持、插进去却永远没有」。
+    pub shape_fill: Option<Rgba>,
     pub shape_kind: ShapeKind,
     pub bg_style: BackgroundStyle,
     pub page_bg: Rgba,
@@ -182,6 +187,7 @@ impl AppCore {
             view,
             tool: Tool::Pen,
             pen: PenStyle::default(),
+            shape_fill: None,
             shape_kind: ShapeKind::Rect,
             bg_style: BackgroundStyle::Plain,
             page_bg: Rgba::WHITE,
@@ -251,6 +257,7 @@ impl AppCore {
             text_italic: self.text_style.italic,
             text_underline: self.text_style.underline,
             text_align: self.text_style.align,
+            shape_fill: self.shape_fill,
         }
     }
 
@@ -348,6 +355,22 @@ impl AppCore {
             A::SetTool(t) => self.set_tool(t),
             A::SetPenColor(c) => self.pen.color = c,
             A::SetPenWidth(w) => self.pen.width = w.clamp(0.5, 64.0),
+            A::SetShapeFill(f) => {
+                self.shape_fill = f;
+                // 同时改选中的形状：只改默认值会出现「选中一个矩形设了填充却没变化」。
+                self.scene.selection_shape_mut(|s| s.fill = f);
+            }
+            A::FlipHorizontal => {
+                // 翻转只对图片有效；选中别的元素时明说，不静默什么都不做。
+                if !self.scene.selection_image_mut(|i| i.flip_h = !i.flip_h) {
+                    self.toast("翻转只对图片有效");
+                }
+            }
+            A::FlipVertical => {
+                if !self.scene.selection_image_mut(|i| i.flip_v = !i.flip_v) {
+                    self.toast("翻转只对图片有效");
+                }
+            }
             A::SetShape(k) => {
                 self.shape_kind = k;
                 self.set_tool(Tool::Shape);
@@ -1510,9 +1533,13 @@ impl AppCore {
                 r = r.translate(sd);
                 self.snap_hint = None;
                 if r.width() > 3.0 || r.height() > 3.0 {
-                    let id = self
-                        .scene
-                        .add_shape(kind, r, self.pen.color, self.pen.width, None);
+                    let id = self.scene.add_shape(
+                        kind,
+                        r,
+                        self.pen.color,
+                        self.pen.width,
+                        self.shape_fill,
+                    );
                     self.after_doc_change();
                     self.scene.select(vec![id.as_str().to_string()]);
                 }
@@ -1974,6 +2001,58 @@ mod tests {
         c.apply_one(UiAction::SetLangSwap);
         assert_ne!(c.lang, before, "语言应该真的切换");
         assert_eq!(c.cfg.lang, c.lang, "切换后的语言要写回配置");
+    }
+
+    #[test]
+    fn shape_fill_reaches_selected_shape() {
+        let mut c = core();
+        let id = c.scene.add_shape(
+            ShapeKind::Rect,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Rgba::BLACK,
+            2.0,
+            None,
+        );
+        c.scene.select(vec![id.as_str().to_string()]);
+
+        let yellow = Rgba::from_hex(0xFFF3B0);
+        c.apply_one(UiAction::SetShapeFill(Some(yellow)));
+
+        assert_eq!(c.shape_fill, Some(yellow), "默认档要跟着变");
+        assert_eq!(c.status().shape_fill, Some(yellow), "状态要回传给 UI");
+        let filled = c
+            .scene
+            .current_page()
+            .elements
+            .iter()
+            .any(|e| matches!(&e.body, ElementBody::Shape(s) if s.fill == Some(yellow)));
+        assert!(filled, "选中的形状应真的被填上颜色");
+
+        // selection_shape_mut 内部走 with_page_change，所以是一步撤销
+        assert!(c.scene.undo());
+        let back_to_outline = c
+            .scene
+            .current_page()
+            .elements
+            .iter()
+            .any(|e| matches!(&e.body, ElementBody::Shape(s) if s.fill.is_none()));
+        assert!(back_to_outline, "撤销应回到只描边");
+    }
+
+    #[test]
+    fn flip_without_image_says_so() {
+        let mut c = core();
+        // 选中一个形状（不是图片）→ 翻转应给出说明，而不是静默什么都不做
+        let id = c.scene.add_shape(
+            ShapeKind::Rect,
+            Rect::new(0.0, 0.0, 50.0, 50.0),
+            Rgba::BLACK,
+            2.0,
+            None,
+        );
+        c.scene.select(vec![id.as_str().to_string()]);
+        c.apply_one(UiAction::FlipHorizontal);
+        assert!(c.toast.is_some(), "选中的不是图片时应说明");
     }
 
     #[test]

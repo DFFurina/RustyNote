@@ -75,6 +75,8 @@ pub struct UiCtx<'a> {
     pub text_italic: bool,
     pub text_underline: bool,
     pub text_align: rustynote_foundation::TextAlign,
+    /// 当前形状填充档（None = 只描边）。
+    pub shape_fill: Option<Rgba>,
 }
 
 /// 本机投屏信息（app 填：设备名 / 局域网地址 / 信令端口）。

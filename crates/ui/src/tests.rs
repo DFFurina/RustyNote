@@ -73,6 +73,10 @@ fn extra_text_bilingual_and_quality_labels() {
         Extra::ManualIp,
         Extra::ManualIpHint,
         Extra::Connect,
+        Extra::Fill,
+        Extra::NoFill,
+        Extra::FlipH,
+        Extra::FlipV,
         // 工具栏层级 / 锁定 / 编组用的，2026-12 新增
         Extra::BringToFront,
         Extra::SendToBack,
@@ -500,6 +504,7 @@ fn ctx_for<'a>(devices: &'a [rustynote_cast::DeviceInfo]) -> crate::UiCtx<'a> {
         text_italic: false,
         text_underline: false,
         text_align: rustynote_foundation::TextAlign::Left,
+        shape_fill: None,
     }
 }
 

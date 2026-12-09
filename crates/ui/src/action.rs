@@ -10,6 +10,12 @@ pub enum UiAction {
     SetPenColor(Rgba),
     SetPenWidth(f32),
     SetShape(ShapeKind),
+    /// 形状填充色（None = 只描边）。同时落到默认值与选中的形状。
+    SetShapeFill(Option<Rgba>),
+    /// 图片水平 / 垂直翻转。渲染早就支持 `ImageElement.flip_h/flip_v`，
+    /// 之前只是没有任何入口。
+    FlipHorizontal,
+    FlipVertical,
     /// 文字样式。改的是 `core.text_style`（下一次新建文字的样式）**并且**会
     /// 同步改掉选中的文字元素——只改前者会让「选中一段字调字号却没变化」。
     SetTextSize(f32),

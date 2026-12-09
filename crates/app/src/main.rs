@@ -1656,6 +1656,7 @@ fn build_ui_ctx<'a>(
         text_italic: status.text_italic,
         text_underline: status.text_underline,
         text_align: status.text_align,
+        shape_fill: status.shape_fill,
     }
 }
 

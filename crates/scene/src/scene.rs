@@ -1501,6 +1501,59 @@ impl Scene {
         });
         done
     }
+
+    /// 对选中的**形状**逐个执行改动，返回是否有改动。
+    ///
+    /// 与 `selection_text_mut` 同一模式：走 `with_page_change`，所以改填充色
+    /// 这类操作天然是**一步撤销**。
+    pub fn selection_shape_mut(&mut self, mut f: impl FnMut(&mut ShapeElement)) -> bool {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        let mut done = false;
+        self.with_page_change(|page, b| {
+            for e in page.elements.iter_mut() {
+                if !ids.iter().any(|i| i == e.id().as_str()) {
+                    continue;
+                }
+                let old = e.clone();
+                let mut changed = false;
+                if let ElementBody::Shape(s) = &mut e.body {
+                    f(s);
+                    changed = true;
+                }
+                if changed {
+                    e.meta.id = old.meta.id.clone();
+                    b.replaced(&old, e);
+                    done = true;
+                }
+            }
+        });
+        done
+    }
+
+    /// 对选中的**图片**逐个执行改动（翻转用），返回是否有改动。
+    pub fn selection_image_mut(&mut self, mut f: impl FnMut(&mut ImageElement)) -> bool {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        let mut done = false;
+        self.with_page_change(|page, b| {
+            for e in page.elements.iter_mut() {
+                if !ids.iter().any(|i| i == e.id().as_str()) {
+                    continue;
+                }
+                let old = e.clone();
+                let mut changed = false;
+                if let ElementBody::Image(img) = &mut e.body {
+                    f(img);
+                    changed = true;
+                }
+                if changed {
+                    e.meta.id = old.meta.id.clone();
+                    b.replaced(&old, e);
+                    done = true;
+                }
+            }
+        });
+        done
+    }
 }
 
 impl Default for Scene {

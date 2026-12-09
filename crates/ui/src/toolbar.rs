@@ -102,6 +102,11 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
 
     separator(ui, t);
 
+    // ---- 中间：填充 / 翻转 ----
+    fill_flip_group(ui, t, p, out);
+
+    separator(ui, t);
+
     // ---- 中间：文字样式（字号档位 / B / I / U / 对齐）----
     text_group(ui, t, p, out);
 
@@ -188,6 +193,86 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
 }
 
 /// 层级 / 锁定 / 编组按钮组。全部作用于当前选区，无选中时禁用。
+/// 填充色循环档：无 → 白 → 淡黄 → 淡绿 → 淡蓝 → 无。
+///
+/// 用档位循环而不是再开一个弹层：填充是低频操作，一个按钮点几下就够，
+/// 不值得为它多占一块弹层状态。
+const FILL_STEPS: [Option<Rgba>; 5] = [
+    None,
+    Some(Rgba::WHITE),
+    Some(Rgba::from_hex(0xFFF3B0)),
+    Some(Rgba::from_hex(0xC8E6C9)),
+    Some(Rgba::from_hex(0xBBDEFB)),
+];
+
+fn next_fill(cur: Option<Rgba>) -> Option<Rgba> {
+    let i = FILL_STEPS.iter().position(|f| *f == cur).unwrap_or(0);
+    FILL_STEPS[(i + 1) % FILL_STEPS.len()]
+}
+
+/// 填充与翻转。两个翻转按钮只对图片有效，没选中时是禁用态
+/// （真按下去而选中的不是图片时，core 会 toast 说明，不静默）。
+fn fill_flip_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
+    let lang = p.lang;
+    let bs = t.button * 0.86;
+
+    let has_fill = p.shape_fill.is_some();
+    // 用 if/else 而不是把函数指针塞进元组：后者容易撞上 clippy 的 type_complexity。
+    let clicked = if has_fill {
+        widgets::icon_btn(
+            ui,
+            t,
+            bs,
+            icons::fill_solid,
+            true,
+            true,
+            Extra::Fill.text(lang),
+        )
+        .clicked()
+    } else {
+        widgets::icon_btn(
+            ui,
+            t,
+            bs,
+            icons::fill_none,
+            false,
+            true,
+            Extra::NoFill.text(lang),
+        )
+        .clicked()
+    };
+    if clicked {
+        out.push(UiAction::SetShapeFill(next_fill(p.shape_fill)));
+    }
+
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::flip_h,
+        false,
+        p.has_selection,
+        Extra::FlipH.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::FlipHorizontal);
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::flip_v,
+        false,
+        p.has_selection,
+        Extra::FlipV.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::FlipVertical);
+    }
+}
+
 /// 文字样式组：字号档位 -/+、B / I / U、三个对齐。
 ///
 /// 这里**不禁用**：即使没选中文字，改的也是「下一次新建文字的默认样式」，
