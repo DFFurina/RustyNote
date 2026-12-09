@@ -419,6 +419,7 @@ impl AppCore {
             }
             A::ImportImage => self.cmds.push(AppCmd::ImportFile(PathBuf::new())),
             A::InsertTable(rows, cols) => self.insert_table(rows as usize, cols as usize),
+            A::InsertMindMap(branches) => self.insert_mindmap(branches as usize),
             A::Screenshot => self.cmds.push(AppCmd::Toast(self.t(TextKey::Screenshot))),
             A::CastStart => self.cmds.push(AppCmd::CastStart),
             A::CastStop => self.cmds.push(AppCmd::CastStop),
@@ -527,6 +528,25 @@ impl AppCore {
         // 插入完切到选择工具：格子已全选，用户可以直接拖着走
         self.set_tool(Tool::Select);
         let msg = format!("插入表格 {rows}×{cols}");
+        self.toast(msg);
+    }
+
+    /// 在当前视野中心插入一个最小可用的思维导图。
+    ///
+    /// 节点是无填充的圆角矩形，连线是细矩形；节点文字用文字工具双击填入。
+    /// 与表格一样插入后切到选择工具，方便整体拖动。
+    fn insert_mindmap(&mut self, branches: usize) {
+        let branches = branches.clamp(1, 8);
+        let center = self.view.visible_world().center();
+        let ids = self
+            .scene
+            .insert_mindmap(center, branches, self.pen.color, None);
+        if ids.is_empty() {
+            return;
+        }
+        self.after_doc_change();
+        self.set_tool(Tool::Select);
+        let msg = format!("插入思维导图（{branches} 个分支）");
         self.toast(msg);
     }
 

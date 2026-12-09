@@ -140,6 +140,20 @@ fn inner(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     {
         out.push(UiAction::InsertTable(3, 3));
     }
+    // 思维导图：默认 3 个分支
+    if widgets::icon_btn(
+        ui,
+        t,
+        s,
+        icons::tool_mindmap,
+        false,
+        true,
+        Extra::MindMap.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::InsertMindMap(3));
+    }
 
     // ---- 拖动区：吃掉中间的剩余宽度 ----
     let (_, dresp) = ui.allocate_exact_size(

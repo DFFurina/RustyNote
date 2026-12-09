@@ -39,6 +39,8 @@ pub enum UiAction {
     ImportFile,
     /// 插入表格（行, 列）。
     InsertTable(u32, u32),
+    /// 插入思维导图（分支数）。
+    InsertMindMap(u32),
     CastStart,
     CastStop,
     /// device_id, pin

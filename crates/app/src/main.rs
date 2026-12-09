@@ -364,6 +364,10 @@ fn build_smoke_ops(scale: f64, area: rustynote_ui::CanvasLayout) -> Vec<Option<S
     ops.push(Some(SmokeOp::Actions(vec![UiAction::InsertTable(3, 3)])));
     ops.push(Some(SmokeOp::Snapshot("表格")));
 
+    // 8) 插入思维导图：同一条链路，第二个插入项
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::InsertMindMap(3)])));
+    ops.push(Some(SmokeOp::Snapshot("导图")));
+
     ops
 }
 
@@ -1500,6 +1504,16 @@ impl App {
                 format!("重做后 {a} → 表格后 {b}"),
             ),
             _ => sm.check("插入表格（3×3 应多 9 个格子）", false, "缺少中间快照"),
+        }
+
+        // 思维导图：3 分支 = 1 中心 + 3 连线 + 3 子节点 = 7 个元素
+        match (get("表格"), get("导图")) {
+            (Some(a), Some(b)) => sm.check(
+                "插入思维导图（3 分支应多 7 个元素）",
+                b == a + 7,
+                format!("表格后 {a} → 导图后 {b}"),
+            ),
+            _ => sm.check("插入思维导图（3 分支应多 7 个元素）", false, "缺少中间快照"),
         }
 
         // 导出 PNG：验证「场景 → 光栅化 → 编码」这条链路

@@ -590,6 +590,77 @@ impl Scene {
         id
     }
 
+    /// 插入一个最小可用的思维导图：中心节点 + 右侧扇形分支，之间用细矩形当连线。
+    ///
+    /// 与 `insert_table` 同样的取舍——用现有图元（`RoundRect` + 实心细矩形）拼装，
+    /// 不新增 `ElementBody` 变体：新增会让所有带 `_` 兜底的 `match` 静默走默认分支，
+    /// 插进去看不见、导不出、选不中，而编译器不报警。
+    ///
+    /// 节点文字由用户用文字工具双击填入（与表格单元格同一套交互）。
+    /// `fill` 是节点底色；连线用描边色填充。
+    pub fn insert_mindmap(
+        &mut self,
+        center: Point,
+        branches: usize,
+        line: Rgba,
+        fill: Option<Rgba>,
+    ) -> Vec<Id> {
+        let branches = branches.clamp(1, 8);
+        let node_w = 150.0_f32;
+        let node_h = 46.0_f32;
+        let gap_x = 80.0_f32;
+        let gap_y = 18.0_f32;
+        let root_w = node_w * 1.15;
+        let root = Rect::from_center(center, Size::new(root_w, node_h));
+        let child_cx = root.max.x + gap_x + node_w / 2.0;
+        let span = (branches as f32 - 1.0) * (node_h + gap_y);
+        let z = self.current_z();
+
+        let mut ids: Vec<Id> = Vec::new();
+        let mut shapes: Vec<Element> = Vec::new();
+        // 闭包单独关在一个块里，块结束就释放对 ids/shapes 的借用，
+        // 下面 with_page_change 才好再读 shapes。
+        {
+            let mut push = |kind: ShapeKind, r: Rect, f: Option<Rgba>| {
+                let e = Element::new(
+                    ElementBody::Shape(ShapeElement {
+                        kind,
+                        rect: r,
+                        stroke_color: line,
+                        stroke_width: 1.6,
+                        fill: f,
+                        rotation: 0.0,
+                        corner_radius: 10.0,
+                    }),
+                    z,
+                );
+                ids.push(e.id().clone());
+                shapes.push(e);
+            };
+            push(ShapeKind::RoundRect, root, fill);
+            for i in 0..branches {
+                let y = center.y - span / 2.0 + i as f32 * (node_h + gap_y);
+                let child = Rect::from_center(Point::new(child_cx, y), Size::new(node_w, node_h));
+                // 连线：从中心节点右缘拉到子节点左缘。用 2 像素高的实心矩形当线，
+                // 避免依赖 ShapeKind 里没有的「直线」语义。
+                let x0 = root.max.x;
+                let edge = Rect::new(x0, y - 1.0, (child_cx - node_w / 2.0 - x0).max(1.0), 2.0);
+                push(ShapeKind::Rect, edge, Some(line));
+                push(ShapeKind::RoundRect, child, fill);
+            }
+        }
+
+        // 整批一条 change：逐条 add_shape 会让「插一次导图」变成十几步撤销
+        self.with_page_change(|page, b| {
+            for e in &shapes {
+                b.added(e);
+                page.elements.push(e.clone());
+            }
+        });
+        self.select(ids.iter().map(|i| i.as_str().to_string()).collect());
+        ids
+    }
+
     /// 插入一个 `rows × cols` 的表格网格，并选中全部格子。
     ///
     /// 两个刻意的取舍：
@@ -1337,6 +1408,31 @@ mod tests {
         // 竖切一刀
         let n = s.erase_segment(Point::new(50.0, 0.0), Point::new(50.0, 100.0), 2.0);
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn insert_mindmap_is_one_undo_step() {
+        let mut s = Scene::new();
+        let ids = s.insert_mindmap(Point::new(100.0, 100.0), 3, Rgba::BLACK, None);
+        // 1 个中心节点 + 3 组（每条连线 + 每个子节点）
+        assert_eq!(ids.len(), 7, "3 分支应有 7 个元素");
+        assert_eq!(s.selection().ids().len(), 7, "插入后应全部选中");
+        // 整张导图只占一步撤销，理由同表格
+        assert!(s.undo());
+        assert_eq!(s.stats().elements, 0, "一次撤销应清掉整张导图");
+        assert!(s.redo());
+        assert_eq!(s.stats().elements, 7, "重做应整张恢复");
+    }
+
+    #[test]
+    fn insert_mindmap_clamps_branches() {
+        let mut s = Scene::new();
+        // 0 分支夹到 1：中心 + 连线 + 子节点
+        let ids = s.insert_mindmap(Point::new(0.0, 0.0), 0, Rgba::BLACK, None);
+        assert_eq!(ids.len(), 3);
+        // 上限定为 8 分支：1 + 8×2
+        let ids = s.insert_mindmap(Point::new(0.0, 0.0), 99, Rgba::BLACK, None);
+        assert_eq!(ids.len(), 17);
     }
 
     #[test]
