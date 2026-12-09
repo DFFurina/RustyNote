@@ -163,12 +163,23 @@ fn pick_document_version(text: &str) -> Option<String> {
 
 /// 取出紧跟其后的值。
 ///
+/// **必须先跳过分隔符（`:` / `=` / `>`）再找引号。** 这一步不是可有可无的优雅：
+/// JSON 里键名自己带引号——`"DocumentVersion":"4.5.6"`——所以键名结束之后紧跟的是
+/// **键的收尾引号**，再才是冒号。若直接从「第一对引号之间」取，取到的是 `":"` 里
+/// 那个冒号（CI 上实测 `taken = Some(":")`）。
+///
 /// 两副形态：**引号之间**（JSON 值、XML 属性值）与 **`>值<`之间**（XML 元素）。
-/// 早先这里靠索引推算「跳过 `:`/`=` 之后取引号内容」，那种写法一旦推算错位就会
-/// 返回 `Some(":")` 这种垃圾——不如直接找成对的引号/尖括号，错了也错不明白。
 fn take_value(rest: &str) -> Option<String> {
-    let chars: Vec<char> = rest.chars().collect();
+    let sep = rest
+        .find([':', '='])
+        .into_iter()
+        .chain(rest.find('>'))
+        .min();
+    let scan_from = sep.map(|i| i + 1).unwrap_or(0);
+    let tail = &rest[scan_from..];
+
     // 1) 引号之间
+    let chars: Vec<char> = tail.chars().collect();
     if let Some(qpos) = chars.iter().position(|c| *c == '"' || *c == '\'') {
         let q = chars[qpos];
         let start = qpos + 1;
@@ -176,7 +187,7 @@ fn take_value(rest: &str) -> Option<String> {
             return Some(chars[start..start + end].iter().collect());
         }
     }
-    // 2) `>值<` 之间（XML 元素形式）
+    // 2) `>值<` 之间（XML 元素形式，值不带引号）
     if let Some(gt) = rest.find('>') {
         let after = &rest[gt + 1..];
         if let Some(lt) = after.find('<') {
