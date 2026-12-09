@@ -490,11 +490,21 @@ impl AppCore {
             }
             A::CastSetQuality(q) => self.cast.set_quality(q),
             A::CastToggleRemoteInput(on) => self.cast.set_remote_input(on),
-            A::CastToggleHotspot(on) => {
-                if let Err(e) = self.cast.set_hotspot(on) {
-                    self.toast(e);
+            A::CastToggleHotspot(on) => match self.cast.set_hotspot(on) {
+                // 开热点只是把网建起来；设备连上了还得有接收端才能投屏。
+                // 这才是「先开热点 → 再能被接入」的编排（`cast_auto_host` 之前
+                // 只在 config.rs 里躺着，没有任何代码读它）。
+                Ok(Some(_)) => {
+                    if self.cfg.cast_auto_host && !self.cast.is_running() {
+                        match self.cast.start_receiver() {
+                            Ok(()) => self.toast("热点已开，接收端就绪：扫码或用「直连地址」接入"),
+                            Err(e) => self.toast(format!("热点已开，但接收端没起来：{e}")),
+                        }
+                    }
                 }
-            }
+                Ok(None) => {}
+                Err(e) => self.toast(e),
+            },
             A::CastRefreshDevices => self.cmds.push(AppCmd::CastRefreshDevices),
             A::RecordStart => {
                 let dir = self.cfg.record_dir.clone().unwrap_or_else(|| {

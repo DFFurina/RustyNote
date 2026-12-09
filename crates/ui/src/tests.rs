@@ -273,6 +273,31 @@ fn pairing_qr_rejects_bad_input() {
     assert!(pairing_qr(&"x".repeat(4000), 2).is_err());
 }
 
+/// 热点开着时二维码必须用**热点地址**：对端是连到这个热点上的，
+/// 用局域网地址会把它引到另一个网段去（两边不互通，连不上）。
+#[test]
+fn pairing_content_prefers_hotspot_address() {
+    use rustynote_cast::HotspotInfo;
+    let mut st = UiState::new(Lang::Zh, false);
+    st.set_host_info(None, Some("192.168.1.9".to_string()), 47110);
+    let devices: Vec<rustynote_cast::DeviceInfo> = Vec::new();
+    let mut p = ctx_for(&devices);
+
+    p.hotspot = None;
+    let lan = st.pairing_content(&p);
+    assert!(lan.contains("192.168.1.9"), "没热点时用局域网地址：{lan}");
+
+    p.hotspot = Some(HotspotInfo {
+        ssid: "RustyNote-x".into(),
+        password: String::new(),
+        active: true,
+        ip: Some("192.168.137.1".parse().unwrap()),
+    });
+    let hs = st.pairing_content(&p);
+    assert!(hs.contains("192.168.137.1"), "热点开着时要用热点地址：{hs}");
+    assert!(!hs.contains("192.168.1.9"), "不该再出现局域网地址：{hs}");
+}
+
 #[test]
 fn pairing_content_has_endpoint() {
     let s = pairing_content(Some("10.0.0.5"), 47110, "987654", 1);

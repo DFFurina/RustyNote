@@ -258,12 +258,15 @@ impl UiState {
 
     /// 配对二维码内容。
     pub fn pairing_content(&self, p: &UiCtx<'_>) -> String {
-        let ip = self.host_info.ip.clone().or_else(|| {
-            p.hotspot
-                .as_ref()
-                .and_then(|h| h.ip)
-                .map(|ip| ip.to_string())
-        });
+        // 热点开着时**优先用热点地址**：对端是连到这个热点上的，用局域网地址
+        // 生成的二维码会把对方引到另一个网段去（两边不互通，连不上）。
+        // 热点没开才回落到局域网地址。
+        let ip = p
+            .hotspot
+            .as_ref()
+            .and_then(|h| h.ip)
+            .map(|ip| ip.to_string())
+            .or_else(|| self.host_info.ip.clone());
         crate::qr::pairing_content(
             ip.as_deref(),
             self.host_info.port,
