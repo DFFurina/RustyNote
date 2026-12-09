@@ -9,7 +9,9 @@ use rustynote_cast::{
     CaptureSource, CastClient, CastEvent, CastHost, ClientConfig, DeviceInfo, HostConfig,
     HotspotController, HotspotInfo, NetworkDiag,
 };
-use rustynote_foundation::{Capabilities, MirrorState, QualityPreset, QualityRequest, StatsReport};
+use rustynote_foundation::{
+    Capabilities, MirrorState, QualityPreset, QualityRequest, RemoteInput, StatsReport,
+};
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -71,6 +73,9 @@ pub enum BridgeEvent {
     Toast(String),
     Title(String),
     Stopped,
+    /// 对端发来的反向输入（手机当遥控器）。由 core 翻成白板动作，
+    /// 或按需注入本地系统（后者见 platform 的按键注入）。
+    RemoteInput(RemoteInput),
 }
 
 /// 桥接配置。
@@ -379,8 +384,13 @@ impl CastBridge {
                         self.snap.packet_loss_hint = None;
                     }
                 }
-                CastEvent::RemoteInput(_) => {
-                    // 反向控制由外壳订阅后注入本地输入（见 main.rs 的处理）
+                CastEvent::RemoteInput(input) => {
+                    // 反向控制：对端（手机）发来的按键/指针。是否允许由
+                    // `allow_remote_input` 决定；翻成白板动作的事交给 core，
+                    // 这里只负责把事件透出去。
+                    if self.snap.allow_remote_input {
+                        out.push(BridgeEvent::RemoteInput(input));
+                    }
                 }
                 CastEvent::Error(msg) => {
                     self.snap.error = Some(msg.clone());

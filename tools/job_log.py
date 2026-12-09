@@ -37,7 +37,8 @@ if rc != 0:
     sys.exit(1)
 log = re.sub(r'\x1b\[[0-9;]*m', '', log)
 lines = [re.sub(r'^\d{4}-\d{2}-\d{2}T\S+Z\s*', '', l).rstrip() for l in log.split('\n')]
-print(f'\n=== {target[0]["name"]} · smoke 相关行 ===')
+key = sys.argv[3].lower() if len(sys.argv) > 3 else 'smoke'
+print(f'\n=== {target[0]["name"]} · 含「{key}」的行 ===')
 for l in lines:
-    if 'smoke' in l.lower() and l.strip():
+    if key in l.lower() and l.strip():
         print('  ' + l[:190])

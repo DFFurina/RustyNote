@@ -1622,9 +1622,71 @@ impl AppCore {
                 crate::cast_bridge::BridgeEvent::Toast(m) => self.toast = Some((m, 3.0)),
                 crate::cast_bridge::BridgeEvent::Title(t) => out.push(AppCmd::SetTitle(t)),
                 crate::cast_bridge::BridgeEvent::Stopped => out.push(AppCmd::Redraw),
+                crate::cast_bridge::BridgeEvent::RemoteInput(i) => self.on_remote_input(i),
             }
         }
         out
+    }
+
+    /// 处理投屏对端发来的反向输入（手机当遥控器）。
+    ///
+    /// 只翻译**白板语义键**，不合成操作系统按键：遥控的主要用途就是控制白板自己
+    /// （翻页 / 退出授课 / 撤销 / 切笔），直接走本地动作比往系统里注入按键可靠，
+    /// 也不需要任何平台权限或额外依赖。
+    ///
+    /// 键名同时接受两套：
+    /// * **语义键** `"域.动作"`（`present.next` / `edit.undo` / `tool.pen` …）
+    /// * **DOM 风格键名**（`PageDown` / `ArrowLeft` / `Escape` …）——
+    ///   手机端大多是浏览器，`event.key` 直接就是这个格式，不用再维护转换表
+    ///
+    /// 指针与手势要把对端坐标映射到本机屏幕，还没做，所以**明确提示**而不是静默丢弃
+    /// （静默丢弃正是之前「投屏遥控没反应」这类问题的来源）。
+    fn on_remote_input(&mut self, input: rustynote_foundation::RemoteInput) {
+        let key = match input {
+            rustynote_foundation::RemoteInput::Key { event } => event,
+            rustynote_foundation::RemoteInput::Pointer { .. } => {
+                self.toast("远程指针暂未支持；可用翻页/撤销等按键");
+                return;
+            }
+            rustynote_foundation::RemoteInput::Gesture { .. } => {
+                self.toast("远程手势暂未支持；可用翻页/撤销等按键");
+                return;
+            }
+        };
+        let rustynote_foundation::KeyEvent::Down { code, .. } = key else {
+            return; // 抬起不处理：白板动作都是「按一下」
+        };
+        match code.as_str() {
+            "present.next" | "PageDown" | "ArrowRight" | "ArrowDown" | "Space" => {
+                self.remote_page(1)
+            }
+            "present.prev" | "PageUp" | "ArrowLeft" | "ArrowUp" => self.remote_page(-1),
+            "present.exit" | "Escape" => {
+                self.present = false;
+                self.cmds.push(AppCmd::Redraw);
+            }
+            "edit.undo" => self.apply_one(UiAction::Undo),
+            "edit.redo" => self.apply_one(UiAction::Redo),
+            "edit.clear_page" => self.apply_one(UiAction::ClearPage),
+            "tool.pen" => self.set_tool(Tool::Pen),
+            "tool.highlighter" => self.set_tool(Tool::Highlighter),
+            "tool.eraser" => self.set_tool(Tool::EraserStroke),
+            other => log::debug!("未识别的远程键：{other}"),
+        }
+    }
+
+    /// 远程翻页。到头/到尾就停住，不循环——课堂上翻页绕回去很迷惑。
+    fn remote_page(&mut self, delta: i32) {
+        let cur = self.scene.page_idx();
+        let n = self.scene.page_count();
+        let next = if delta > 0 {
+            (cur + 1).min(n.saturating_sub(1))
+        } else {
+            cur.saturating_sub(1)
+        };
+        if next != cur && self.scene.goto_page(next) {
+            self.cmds.push(AppCmd::Redraw);
+        }
     }
 
     /// 录制一帧（外壳在渲染完成后调用，传入画布像素）。
@@ -1690,6 +1752,93 @@ mod tests {
         c.set_canvas_area(0.0, 0.0, 1200.0, 700.0);
         c.view.fit_page(&c.scene.current_page().clone(), 20.0);
         c
+    }
+
+    /// 造一个「按下」的远程按键。
+    fn remote_down(code: &str) -> rustynote_foundation::RemoteInput {
+        rustynote_foundation::RemoteInput::Key {
+            event: rustynote_foundation::KeyEvent::Down {
+                code: code.to_string(),
+                text: None,
+                modifiers: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn remote_key_becomes_board_action() {
+        let mut c = core();
+        c.scene.add_page();
+        c.scene.add_page();
+        assert_eq!(c.scene.page_count(), 3);
+        c.scene.goto_page(0);
+
+        // 语义键
+        c.on_remote_input(remote_down("present.next"));
+        assert_eq!(c.scene.page_idx(), 1);
+        // DOM 风格键名同样认（手机端是浏览器，event.key 直接就是这个）
+        c.on_remote_input(remote_down("PageDown"));
+        assert_eq!(c.scene.page_idx(), 2);
+        // 最后一页不越界，也不回绕（课堂翻页绕回去很迷惑）
+        c.on_remote_input(remote_down("PageDown"));
+        assert_eq!(c.scene.page_idx(), 2, "末页不该越界");
+        // 回退
+        c.on_remote_input(remote_down("ArrowLeft"));
+        assert_eq!(c.scene.page_idx(), 1);
+        c.on_remote_input(remote_down("present.prev"));
+        assert_eq!(c.scene.page_idx(), 0);
+        // 首页再往前不该越界
+        c.on_remote_input(remote_down("present.prev"));
+        assert_eq!(c.scene.page_idx(), 0, "首页不该越界");
+
+        // 切工具
+        c.on_remote_input(remote_down("tool.highlighter"));
+        assert_eq!(c.tool, Tool::Highlighter);
+        // 退出授课
+        c.present = true;
+        c.on_remote_input(remote_down("Escape"));
+        assert!(!c.present, "Esc 应退出授课");
+
+        // 未识别的键既不 panic 也不动状态
+        let before = c.scene.page_idx();
+        c.on_remote_input(remote_down("totally-unknown-key"));
+        assert_eq!(c.scene.page_idx(), before);
+    }
+
+    #[test]
+    fn remote_pointer_and_gesture_get_a_toast() {
+        let mut c = core();
+        // 指针/手势还没实现坐标映射，必须**明确提示**而不是静默丢弃——
+        // 静默丢弃正是「投屏遥控没反应」这类问题的来源
+        c.on_remote_input(rustynote_foundation::RemoteInput::Pointer {
+            event: rustynote_foundation::PointerEvent::Move {
+                x: 0.5,
+                y: 0.5,
+                pressure: 0.0,
+            },
+        });
+        assert!(c.toast.is_some(), "远程指针应给出提示");
+        c.toast = None;
+        c.on_remote_input(rustynote_foundation::RemoteInput::Gesture {
+            points: vec![(0.1, 0.1, 0)],
+            duration_ms: 10,
+        });
+        assert!(c.toast.is_some(), "远程手势应给出提示");
+    }
+
+    #[test]
+    fn remote_key_up_is_ignored() {
+        let mut c = core();
+        c.scene.add_page();
+        c.scene.goto_page(0);
+        // 抬起不该触发动作（白板动作都是「按一下」）
+        c.on_remote_input(rustynote_foundation::RemoteInput::Key {
+            event: rustynote_foundation::KeyEvent::Up {
+                code: "present.next".to_string(),
+                modifiers: 0,
+            },
+        });
+        assert_eq!(c.scene.page_idx(), 0);
     }
 
     fn down(c: &mut AppCore, x: f32, y: f32, t: u64) {
