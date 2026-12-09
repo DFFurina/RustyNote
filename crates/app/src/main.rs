@@ -57,6 +57,21 @@ fn probe_enbx(path: &std::path::Path) -> i32 {
             if r.entries.len() > 40 {
                 println!("  …（另有 {} 项）", r.entries.len() - 40);
             }
+            // 关系表是 OPC 的骨架，也是元数据里两个必需字段（Id/Target）的宿主——
+            // 所以「导入该从读关系表起步」。这里先把它读出来给人看。
+            match rustynote_scene::enbx::read_relationships(path) {
+                Ok(all) if !all.is_empty() => {
+                    println!("[enbx] 关系表 {} 份：", all.len());
+                    for (src, rels) in all {
+                        println!("  {src}");
+                        for rel in rels {
+                            println!("    {}  {:14}  {}", rel.id, rel.short_type(), rel.target);
+                        }
+                    }
+                }
+                Ok(_) => println!("[enbx] 没有关系表"),
+                Err(e) => println!("[enbx] 关系表读取失败：{e}"),
+            }
             0
         }
         Err(e) => {

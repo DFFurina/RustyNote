@@ -197,6 +197,106 @@ fn take_value(rest: &str) -> Option<String> {
     None
 }
 
+/// 关系表里的一条：把 part 指向另一个 part。
+///
+/// 关系表是 OPC 的骨架，也是元数据里**两个必需字段**（`Id` / `Target`）的宿主——
+/// 所以「导入该从读关系表起步」不是猜的，是元数据 schema 逼出来的。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relationship {
+    pub id: String,
+    /// 关系类型 URI（末段通常是 `metadata` / `thumbnail` / `content` 之类）。
+    pub rel_type: String,
+    pub target: String,
+}
+
+impl Relationship {
+    /// 关系类型 URI 的末段，用来一眼看出这条关系是干什么的。
+    pub fn short_type(&self) -> &str {
+        self.rel_type.rsplit('/').next().unwrap_or(&self.rel_type)
+    }
+}
+
+/// 从一段属性文本里取 `name="value"` 的值。属性名大小写不敏感。
+///
+/// 先**定位属性名**再取值，且要求它前面是空白或 `<`——否则 `Target` 会命中
+/// `SomeTarget` 的尾巴。这一条是从上一版的教训里来：直接抓「第一对引号之间」
+/// 在别处踩过坑（JSON 的键名自带引号），所以这里先认名字、再认引号。
+fn attr(text: &str, name: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(&needle) {
+        let at = from + pos;
+        let before_ok = at == 0 || {
+            let prev = lower.as_bytes()[at - 1] as char;
+            prev.is_whitespace() || prev == '<'
+        };
+        if before_ok {
+            if let Some(v) = take_value(&text[at + needle.len()..]) {
+                return Some(v);
+            }
+        }
+        from = at + needle.len();
+        if from >= lower.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// 解析一份 `.rels` 关系表。
+///
+/// 刻意不引 XML 解析库：关系表的形态极简单（一堆
+/// `<Relationship Id=.. Type=.. Target=../>`），为它多拉一个 XML 依赖不划算。
+/// **坏条目跳过、不让整份失败**——探测阶段宁可少认几条，也不要因为一条格式怪
+/// 就什么都看不到。
+pub fn parse_relationships(xml: &str) -> Vec<Relationship> {
+    let mut out = Vec::new();
+    // 按 `<Relationship` 切分：每段就是一条（末尾的 `</Relationships>` 那种
+    // 不含该前缀，自然被忽略）
+    for chunk in xml.split("<Relationship").skip(1) {
+        let seg = match chunk.find('>') {
+            Some(end) => &chunk[..end],
+            None => chunk,
+        };
+        let (Some(id), Some(rel_type), Some(target)) =
+            (attr(seg, "Id"), attr(seg, "Type"), attr(seg, "Target"))
+        else {
+            continue;
+        };
+        out.push(Relationship {
+            id,
+            rel_type,
+            target,
+        });
+    }
+    out
+}
+
+/// 读出容器里所有关系表的内容（`.rels` 条目），解析成结构化关系。
+///
+/// 关系表可能不止一份（根 `_rels/.rels` + 各 part 自己的 `_rels/*.rels`），
+/// 所以返回 `(来源条目名, 关系列表)`。
+pub fn read_relationships(path: &Path) -> Result<Vec<(String, Vec<Relationship>)>> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| SceneError::Zip(format!("打开 {} 失败：{e}", path.display())))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| SceneError::Zip(e.to_string()))?;
+
+    let names: Vec<String> = (0..zip.len())
+        .filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".rels"))
+        .collect();
+
+    let mut out = Vec::new();
+    for n in names {
+        if let Ok(text) = read_entry(path, &n, 1024 * 1024) {
+            out.push((n, parse_relationships(&text)));
+        }
+    }
+    Ok(out)
+}
+
 /// 探测一个 `.enbx`（或 `.enb`）文件。
 pub fn probe(path: &Path) -> Result<EnbxProbe> {
     let file = std::fs::File::open(path)
@@ -401,6 +501,51 @@ mod tests {
             Some("7.8.9")
         );
         assert_eq!(pick_document_version("<Nothing/>"), None);
+    }
+
+    #[test]
+    fn parse_relationships_reads_opc_entries() {
+        let xml = r#"<?xml version="1.0"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://x/relationships/metadata" Target="SaveInfoMetadataFile.xml"/>
+  <Relationship Id="rId2" Type="http://x/relationships/thumbnail" Target="assets/thumb.png"/>
+</Relationships>"#;
+        let rels = parse_relationships(xml);
+        assert_eq!(rels.len(), 2, "应解析出两条关系");
+        assert_eq!(rels[0].id, "rId1");
+        assert_eq!(rels[0].target, "SaveInfoMetadataFile.xml");
+        assert_eq!(rels[0].short_type(), "metadata");
+        assert_eq!(rels[1].short_type(), "thumbnail");
+    }
+
+    #[test]
+    fn parse_relationships_skips_broken_entries() {
+        let xml = r#"<Relationships>
+<Relationship Id="a" Type="t/x" Target="ok.xml"/>
+<Relationship Type="t/y" Target="no-id.xml"/>
+<Relationship Id="c" Target="no-type.xml"/>
+</Relationships>"#;
+        let rels = parse_relationships(xml);
+        assert_eq!(rels.len(), 1, "缺必需属性的条目该跳过，不该让整份失败");
+        assert_eq!(rels[0].id, "a");
+    }
+
+    #[test]
+    fn attr_requires_the_name_to_start_a_token() {
+        // `Target` 不能命中 `SomeTarget` 的尾巴——这是「先定位属性名」的意义所在
+        let seg = r#" SomeTarget="wrong" Target="right""#;
+        assert_eq!(attr(seg, "Target").as_deref(), Some("right"));
+        assert_eq!(attr(seg, "Missing"), None);
+    }
+
+    #[test]
+    fn read_relationships_walks_the_container() {
+        let p = tmp("rels");
+        make_opc(&p, true);
+        let all = read_relationships(&p).unwrap();
+        assert_eq!(all.len(), 1, "样本里只有根关系表");
+        assert_eq!(all[0].0, "_rels/.rels");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
