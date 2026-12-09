@@ -13,6 +13,7 @@ use rustynote_foundation::{
     Capabilities, MirrorState, QualityPreset, QualityRequest, RemoteInput, StatsReport,
 };
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -209,6 +210,30 @@ impl CastBridge {
         self.snap.state = MirrorState::Handshaking;
         self.snap.connected = Some(device.name.clone());
         Ok(())
+    }
+
+    /// 构造一个「手动直连」用的设备信息：跳过发现，直接连给定地址。
+    ///
+    /// 信令端口、媒体端口、协议版本都是协议固定的常量，所以直连不需要任何新机制——
+    /// 造一个等价于「发现结果」的 `DeviceInfo`，走同一条 `connect_sender`。
+    ///
+    /// 用途：教室 / 企业 WiFi 常把多播与广播关掉，那时自动发现一台设备都收不到，
+    /// 只能靠手输对方 IP。
+    pub fn manual_device(&self, ip: IpAddr) -> DeviceInfo {
+        DeviceInfo {
+            device_id: format!("manual:{ip}"),
+            name: format!("直连 {ip}"),
+            addr: ip,
+            port: rustynote_foundation::DEFAULT_SIGNAL_PORT,
+            media_port: rustynote_foundation::DEFAULT_MEDIA_PORT,
+            protocol: rustynote_foundation::PROTOCOL_VERSION,
+            version: String::new(),
+            caps: rustynote_foundation::Capabilities::lan_default(),
+            need_pin: true,
+            busy: false,
+            network: "manual".into(),
+            last_seen_ms: 0,
+        }
     }
 
     /// 发送端开始抓屏投屏。

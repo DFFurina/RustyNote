@@ -81,6 +81,16 @@ pub struct StatusInfo {
     pub can_undo: bool,
     pub can_redo: bool,
     pub has_selection: bool,
+    /// 选区 > 1 个元素。
+    pub can_group: bool,
+    /// 选区里有组合。
+    pub can_ungroup: bool,
+    /// 选区里有未锁定元素。
+    pub can_lock: bool,
+    /// 选区里有锁定元素。
+    pub can_unlock: bool,
+    /// 选区全部锁定。
+    pub all_locked: bool,
     pub dirty: bool,
     pub file_name: Option<String>,
     pub present: bool,
@@ -90,6 +100,19 @@ pub struct StatusInfo {
     pub points: usize,
     pub laser_active: bool,
     pub text_editing: bool,
+}
+
+/// 选区层级调整的四种步进。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZStep {
+    /// 置顶。
+    Front,
+    /// 置底。
+    Back,
+    /// 上移一层。
+    Up,
+    /// 下移一层。
+    Down,
 }
 
 /// 应用核心。
@@ -187,6 +210,7 @@ impl AppCore {
 
     pub fn status(&self) -> StatusInfo {
         let s = self.scene.stats();
+        let sel = self.scene.selection_state();
         StatusInfo {
             page: self.scene.page_idx(),
             page_count: self.scene.page_count(),
@@ -198,7 +222,12 @@ impl AppCore {
             page_bg: self.page_bg,
             can_undo: self.scene.can_undo(),
             can_redo: self.scene.can_redo(),
-            has_selection: !self.scene.selection().is_empty(),
+            has_selection: sel.any_selected,
+            can_group: sel.count > 1,
+            can_ungroup: sel.any_group,
+            can_lock: sel.any_unlocked,
+            can_unlock: sel.any_locked,
+            all_locked: sel.all_locked,
             dirty: self.scene.is_dirty(),
             file_name: self
                 .file
@@ -428,6 +457,14 @@ impl AppCore {
             A::ImportImage => self.cmds.push(AppCmd::ImportFile(PathBuf::new())),
             A::InsertTable(rows, cols) => self.insert_table(rows as usize, cols as usize),
             A::InsertMindMap(branches) => self.insert_mindmap(branches as usize),
+            // ---- 层级 / 锁定 / 编组：全部作用于当前选区 ----
+            A::BringToFront => self.z_step(ZStep::Front),
+            A::SendToBack => self.z_step(ZStep::Back),
+            A::RaiseLayer => self.z_step(ZStep::Up),
+            A::LowerLayer => self.z_step(ZStep::Down),
+            A::ToggleLock => self.toggle_lock(),
+            A::GroupSelection => self.group_selection(),
+            A::UngroupSelection => self.ungroup_selection(),
             // 截图：原来这里只弹一个写了「截图」二字的提示，等于按了没反应。
             // 真正的抓屏交给外壳（platform 的 xcap 后端），core 只发命令。
             A::Screenshot => self.cmds.push(AppCmd::CaptureScreen),
@@ -576,6 +613,76 @@ impl AppCore {
         self.set_tool(Tool::Select);
         let msg = format!("插入思维导图（{branches} 个分支）");
         self.toast(msg);
+    }
+
+    // --------------------------------------------------------- 层级 / 锁定 / 编组
+
+    /// 层级步进：置顶 / 置底 / 上移一层 / 下移一层，只作用于当前选区。
+    fn z_step(&mut self, step: ZStep) {
+        if self.scene.selection().is_empty() {
+            self.toast(Extra::SelectionHint.text(self.lang));
+            return;
+        }
+        self.exit_to_select();
+        match step {
+            ZStep::Front => self.scene.bring_to_front(),
+            ZStep::Back => self.scene.send_to_back(),
+            ZStep::Up => self.scene.reorder_selection(1),
+            ZStep::Down => self.scene.reorder_selection(-1),
+        }
+        self.after_doc_change();
+    }
+
+    /// 锁定 / 解锁当前选区。
+    fn toggle_lock(&mut self) {
+        let lang = self.lang;
+        let n = self.scene.toggle_lock_selection();
+        if n == 0 {
+            self.toast(Extra::SelectionHint.text(lang));
+            return;
+        }
+        let hint = if self.scene.selection_state().all_locked {
+            Extra::LockHint
+        } else {
+            Extra::UnlockHint
+        };
+        let msg = hint.text(lang).replace("{}", &n.to_string());
+        self.toast(msg);
+    }
+
+    /// 把当前选区编成一个组合。
+    fn group_selection(&mut self) {
+        let lang = self.lang;
+        let n = self.scene.selection().len();
+        let Some(rect) = self.scene.group_selection() else {
+            self.toast(Extra::SelectionHint.text(lang));
+            return;
+        };
+        self.after_doc_change();
+        self.set_tool(Tool::Select);
+        let msg = Extra::GroupHint.text(lang).replace("{}", &n.to_string());
+        self.toast(msg);
+    }
+
+    /// 拆开选区里的组合。
+    fn ungroup_selection(&mut self) {
+        let lang = self.lang;
+        let n = self.scene.ungroup_selection();
+        if n == 0 {
+            self.toast(Extra::UngroupHintZero.text(lang));
+            return;
+        }
+        self.after_doc_change();
+        self.set_tool(Tool::Select);
+        let msg = Extra::UngroupHint.text(lang).replace("{}", &n.to_string());
+        self.toast(msg);
+    }
+
+    /// 把工具切到选择：层级 / 编组都是选区操作，切过去才有拖动手柄。
+    fn exit_to_select(&mut self) {
+        if self.tool != Tool::Select {
+            self.set_tool(Tool::Select);
+        }
     }
 
     fn copy_selection(&mut self) {

@@ -52,6 +52,16 @@ pub struct UiCtx<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub has_selection: bool,
+    /// 选区 > 1 个元素，才谈得上编组。
+    pub can_group: bool,
+    /// 选区里有组合，才能取消编组。
+    pub can_ungroup: bool,
+    /// 选区里有未锁定元素，才能锁定。
+    pub can_lock: bool,
+    /// 选区里有锁定元素，才能解锁。
+    pub can_unlock: bool,
+    /// 选区全部已锁定（锁定按钮据此显示激活态）。
+    pub all_locked: bool,
     pub devices: &'a [rustynote_cast::DeviceInfo],
     pub hotspot: Option<rustynote_cast::HotspotInfo>,
     /// 提示文案 + 剩余秒数。

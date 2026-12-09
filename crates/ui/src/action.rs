@@ -41,6 +41,20 @@ pub enum UiAction {
     InsertTable(u32, u32),
     /// 插入思维导图（分支数）。
     InsertMindMap(u32),
+    /// 置顶（选区）。
+    BringToFront,
+    /// 置底（选区）。
+    SendToBack,
+    /// 上移一层（选区）。
+    RaiseLayer,
+    /// 下移一层（选区）。
+    LowerLayer,
+    /// 锁定 / 解锁（选区）。
+    ToggleLock,
+    /// 编组（选区）。
+    GroupSelection,
+    /// 取消编组（选区）。
+    UngroupSelection,
     CastStart,
     CastStop,
     /// device_id, pin

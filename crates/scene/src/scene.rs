@@ -8,9 +8,9 @@ use crate::history::{
     apply_forward, apply_reverse, renumber_pages, Change, ChangeBuilder, History, HistoryStats,
 };
 use rustynote_foundation::{
-    BackgroundStyle, Deck, Element, ElementBody, ElementMeta, Id, ImageElement, LaserTrace, Page,
-    PenStyle, Point, Rect, Rgba, ShapeElement, ShapeKind, Size, Stroke, StrokePt, TextElement,
-    TextStyle,
+    BackgroundStyle, Deck, Element, ElementBody, ElementMeta, GroupElement, Id, ImageElement,
+    LaserTrace, Page, PenStyle, Point, Rect, Rgba, ShapeElement, ShapeKind, Size, Stroke, StrokePt,
+    TextElement, TextStyle,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -77,6 +77,23 @@ impl Selection {
     pub fn retain_ids(&mut self, live: &HashSet<String>) {
         self.ids.retain(|i| live.contains(i));
     }
+}
+
+/// 当前选区能力快照，UI 按钮的禁用 / 高亮直接读它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelectionState {
+    /// 选中元素个数。
+    pub count: usize,
+    /// 是否至少一个（含锁定元素）。
+    pub any_selected: bool,
+    /// 选中里是否有锁定元素。
+    pub any_locked: bool,
+    /// 选中里是否有未锁定元素。
+    pub any_unlocked: bool,
+    /// 是否全部锁定。
+    pub all_locked: bool,
+    /// 选中里是否有组合。
+    pub any_group: bool,
 }
 
 /// 场景统计（UI / 诊断用）。
@@ -1041,7 +1058,134 @@ impl Scene {
         });
     }
 
-    /// 更新元素（通用路径：用于文字编辑、缩放句柄拖动）。
+    /// 选区能力快照（按钮禁用态用）。
+    pub fn selection_state(&self) -> SelectionState {
+        let sel = self.selected_elements();
+        let count = sel.len();
+        let locked = sel.iter().filter(|e| e.meta.locked).count();
+        SelectionState {
+            count,
+            any_selected: count > 0,
+            any_locked: locked > 0,
+            any_unlocked: locked < count,
+            all_locked: count > 0 && locked == count,
+            any_group: sel.iter().any(|e| matches!(e.body, ElementBody::Group(_))),
+        }
+    }
+
+    /// 锁定 / 解锁选中元素：全锁则解锁，否则锁定。
+    ///
+    /// 锁定后元素仍在选区里（可以再按一次解锁），但拖动、删除、擦除、框选都会跳过它。
+    /// 返回被改动的元素个数；锁定状态不进撤销历史。
+    pub fn toggle_lock_selection(&mut self) -> usize {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return 0;
+        }
+        let lock = !self.selection_state().all_locked;
+        let mut n = 0;
+        self.with_page_change(|page, _b| {
+            for e in page.elements.iter_mut() {
+                if ids.iter().any(|i| i == e.id().as_str()) && e.meta.locked != lock {
+                    e.meta.locked = lock;
+                    n += 1;
+                }
+            }
+        });
+        n
+    }
+
+    /// 把选中元素编成一个组合，占用最高层级；成功返回组合外框，不成功返回 `None`。
+    pub fn group_selection(&mut self) -> Option<Rect> {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.len() < 2 {
+            return None;
+        }
+        let page = self.current_page();
+        let mut kids: Vec<Element> = page
+            .elements
+            .iter()
+            .filter(|e| ids.iter().any(|i| i == e.id().as_str()))
+            .cloned()
+            .collect();
+        if kids.len() < 2 {
+            return None;
+        }
+        let mut rect = Rect::empty();
+        for e in &kids {
+            let b = e.bounds();
+            if !b.is_empty() {
+                rect = rect.union(&b);
+            }
+        }
+        if rect.is_empty() {
+            return None;
+        }
+        let z = kids.iter().map(|e| e.meta.z).max().unwrap_or(1);
+        // 组合自身不带角标，层级由子元素原始 z 决定，整块跟着最高层走
+        let mut g = Element::new(
+            ElementBody::Group(GroupElement {
+                children: kids,
+                rect,
+            }),
+            z,
+        );
+        g.meta.id = Id::new();
+        let gid = g.id().as_str().to_string();
+        self.delete_elements(&ids);
+        self.push_layer_elements(vec![g]);
+        self.select(vec![gid]);
+        Some(rect)
+    }
+
+    /// 拆开选中的组合，子元素按原层级回到页面；返回恢复的元素个数。
+    pub fn ungroup_selection(&mut self) -> usize {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return 0;
+        }
+        let groups: Vec<Element> = self
+            .current_page()
+            .elements
+            .iter()
+            .filter(|e| {
+                ids.iter().any(|i| i == e.id().as_str()) && matches!(e.body, ElementBody::Group(_))
+            })
+            .cloned()
+            .collect();
+        if groups.is_empty() {
+            return 0;
+        }
+        let gids: Vec<String> = groups.iter().map(|g| g.id().as_str().to_string()).collect();
+        let mut kids: Vec<Element> = Vec::new();
+        for g in &groups {
+            if let ElementBody::Group(gi) = &g.body {
+                for (k, c) in gi.children.iter().enumerate() {
+                    let mut c = c.clone();
+                    c.meta.z = g.meta.z + k as i32;
+                    kids.push(c);
+                }
+            }
+        }
+        let n = kids.len();
+        let back: Vec<String> = kids.iter().map(|e| e.id().as_str().to_string()).collect();
+        self.delete_elements(&gids);
+        self.push_layer_elements(kids);
+        self.select(back);
+        n
+    }
+
+    /// 恢复若干元素到页面（保持各自 `meta.z`，不重新分配层级）。
+    fn push_layer_elements(&mut self, elems: Vec<Element>) {
+        self.with_page_change(|page, b| {
+            for e in &elems {
+                b.added(e);
+                page.elements.push(e.clone());
+            }
+            page.elements.sort_by_key(|e| e.meta.z);
+        });
+    }
+
     pub fn replace_element(&mut self, updated: Element) {
         let id = updated.id().clone();
         self.with_page_change(|page, b| {
@@ -1702,5 +1846,204 @@ mod tests {
         // 撤销恢复顺序
         assert!(s.undo());
         assert_eq!(s.page(0).unwrap().name, "A");
+    }
+
+    /// 页面上放 n 个 10×10 的矩形，返回它们的 id。
+    fn shapes(s: &mut Scene, n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                s.add_shape(
+                    ShapeKind::Rect,
+                    Rect::new(i as f32 * 20.0, 0.0, 10.0, 10.0),
+                    Rgba::BLACK,
+                    1.0,
+                    None,
+                )
+                .as_str()
+                .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn selection_state_reflects_selection() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 2);
+        let st = s.selection_state();
+        assert!(!st.any_selected && st.count == 0);
+        s.select(ids.clone());
+        let st = s.selection_state();
+        assert_eq!(st.count, 2);
+        assert!(st.any_selected && st.any_unlocked && !st.any_locked && !st.all_locked);
+        assert!(!st.any_group);
+        s.clear_selection();
+        assert!(!s.selection_state().any_selected);
+    }
+
+    #[test]
+    fn lock_selection_toggles_and_is_undoable() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 2);
+        s.select(ids.clone());
+        assert_eq!(s.toggle_lock_selection(), 2, "应锁住两个元素");
+        assert!(s.selection_state().all_locked);
+        // 锁定状态记进历史，撤销能回到未锁
+        assert!(s.undo());
+        assert!(!s.selection_state().all_locked);
+        assert!(s.redo());
+        // 全锁时再按一次是解锁
+        s.select(ids);
+        assert_eq!(s.toggle_lock_selection(), 2, "应解锁两个元素");
+        assert!(!s.selection_state().any_locked);
+    }
+
+    #[test]
+    fn locked_element_ignores_drag_and_delete() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 1);
+        s.select(ids.clone());
+        s.toggle_lock_selection();
+        let before = s.current_page().elements[0].bounds();
+        s.select(ids.clone());
+        s.translate_selection(Point::new(500.0, 500.0));
+        assert_eq!(
+            s.current_page().elements[0].bounds(),
+            before,
+            "锁定后不应被拖动"
+        );
+        assert_eq!(s.delete_selection(), 0, "锁定后不应被删除");
+        assert_eq!(s.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn group_selection_collapses_and_undoes() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 3);
+        s.select(ids.clone());
+        let rect = s.group_selection().expect("应能编组");
+        assert_eq!(s.current_page().elements.len(), 1, "三个元素应收成一个组合");
+        assert!(matches!(
+            s.current_page().elements[0].body,
+            ElementBody::Group(_)
+        ));
+        let gid = s.current_page().elements[0].id().as_str().to_string();
+        assert_eq!(s.selection().ids(), &[gid.clone()]);
+        assert!(s.selection_state().any_group);
+        // 外框等于三个矩形（20 步距）的并集
+        assert_eq!(rect, Rect::new(0.0, 0.0, 50.0, 10.0));
+        assert!(s.undo());
+        assert_eq!(s.current_page().elements.len(), 3, "撤销应拆回三个元素");
+        assert!(s.redo());
+        assert_eq!(s.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn group_selection_needs_two_elements() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 1);
+        s.select(ids);
+        assert!(s.group_selection().is_none(), "单个元素不该成组");
+        s.clear_selection();
+        assert!(s.group_selection().is_none());
+        assert_eq!(s.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn group_translates_children() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 2);
+        s.select(ids);
+        s.group_selection().unwrap();
+        s.translate_selection(Point::new(30.0, 40.0));
+        match &s.current_page().elements[0].body {
+            ElementBody::Group(g) => {
+                assert_eq!(g.rect, Rect::new(30.0, 40.0, 60.0, 50.0));
+                assert_eq!(g.children[0].bounds().min, Point::new(30.0, 40.0));
+            }
+            _ => panic!("应是组合"),
+        }
+    }
+
+    #[test]
+    fn ungroup_restores_children_with_z_order() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 2);
+        s.select(ids.clone());
+        s.group_selection().unwrap();
+        let n = s.ungroup_selection();
+        assert_eq!(n, 2, "应拆回两个子元素");
+        assert_eq!(s.current_page().elements.len(), 2);
+        assert_eq!(s.selection().ids().len(), 2, "拆开后子元素应被选中");
+        assert!(!s.selection_state().any_group);
+        let zs: Vec<i32> = s.current_page().elements.iter().map(|e| e.meta.z).collect();
+        assert!(zs[0] < zs[1], "子元素层级应按原顺序排好: {zs:?}");
+        // 取消编组也是一步撤销
+        assert!(s.undo());
+        assert!(matches!(
+            s.current_page().elements[0].body,
+            ElementBody::Group(_)
+        ));
+    }
+
+    #[test]
+    fn ungroup_without_group_is_noop() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 2);
+        s.select(ids);
+        assert_eq!(s.ungroup_selection(), 0, "没有组合时不该改动任何东西");
+        assert_eq!(s.current_page().elements.len(), 2);
+    }
+
+    #[test]
+    fn z_order_moves_keep_all_elements() {
+        let mut s = Scene::new();
+        let ids = shapes(&mut s, 3);
+        let zs = |s: &Scene| -> Vec<i32> {
+            s.current_page()
+                .elements
+                .iter()
+                .map(|e| e.meta.z)
+                .collect::<Vec<_>>()
+        };
+        let sorted = |s: &Scene| {
+            let z = zs(s);
+            let mut ok = true;
+            for i in 1..z.len() {
+                ok &= z[i - 1] <= z[i];
+            }
+            ok
+        };
+        s.select(vec![ids[0].clone()]);
+        s.bring_to_front();
+        assert!(sorted(&s), "置顶后仍应按 z 排好");
+        let front = s
+            .current_page()
+            .elements
+            .iter()
+            .max_by_key(|e| e.meta.z)
+            .unwrap()
+            .id()
+            .as_str()
+            .to_string();
+        assert_eq!(front, ids[0]);
+        s.select(vec![ids[0].clone()]);
+        s.send_to_back();
+        assert!(sorted(&s), "置底后仍应按 z 排好");
+        let back = s
+            .current_page()
+            .elements
+            .iter()
+            .min_by_key(|e| e.meta.z)
+            .unwrap()
+            .id()
+            .as_str()
+            .to_string();
+        assert_eq!(back, ids[0]);
+        assert_eq!(s.current_page().elements.len(), 3, "层级操作不该丢元素");
+        s.select(vec![ids[2].clone()]);
+        s.reorder_selection(-1);
+        assert_eq!(s.current_page().elements.len(), 3);
+        assert!(s.undo());
+        assert_eq!(s.current_page().elements.len(), 3);
     }
 }

@@ -102,6 +102,11 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
 
     separator(ui, t);
 
+    // ---- 右侧：层级 / 锁定 / 编组（作用于选区，无选中一律禁用）----
+    layer_group(ui, t, p, out);
+
+    separator(ui, t);
+
     // ---- 右侧：撤销 / 重做 / 页面 / 投屏 / 更多 ----
     let undo_tip = format!("{} (Ctrl+Z)", lang.t(TextKey::Undo));
     if widgets::icon_btn(ui, t, bs, icons::undo, false, p.can_undo, &undo_tip).clicked() {
@@ -175,6 +180,102 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
     if casting && p.mirror.auto_quality {
         widgets::chip(ui, t, Extra::Auto.text(lang), t.ok);
     }
+}
+
+/// 层级 / 锁定 / 编组按钮组。全部作用于当前选区。
+fn layer_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
+    let lang = p.lang;
+    let bs = t.button * 0.86;
+    for (draw, act, enabled, tip) in [
+        (
+            icons::bring_front as fn(&egui::Painter, Rect, egui::Color32),
+            UiAction::BringToFront,
+            p.has_selection,
+            Extra::BringToFront.text(lang),
+        ),
+        (
+            icons::send_back,
+            UiAction::SendToBack,
+            p.has_selection,
+            Extra::SendToBack.text(lang),
+        ),
+        (
+            icons::layer_up,
+            UiAction::RaiseLayer,
+            p.has_selection,
+            Extra::RaiseLayer.text(lang),
+        ),
+        (
+            icons::layer_down,
+            UiAction::LowerLayer,
+            p.has_selection,
+            Extra::LowerLayer.text(lang),
+        ),
+    ] {
+        if layer_btn(ui, t, bs, draw, false, enabled, tip).clicked() {
+            out.push(act);
+        }
+    }
+
+    // 全锁时按钮显示激活态，点一下即解锁
+    let lock_tip = if p.all_locked {
+        Extra::Unlock.text(lang)
+    } else {
+        Extra::Lock.text(lang)
+    };
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::lock,
+        p.all_locked,
+        p.can_lock || p.can_unlock,
+        lock_tip,
+    )
+    .clicked()
+    {
+        out.push(UiAction::ToggleLock);
+    }
+
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::group,
+        false,
+        p.can_group,
+        Extra::Group.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::GroupSelection);
+    }
+    if layer_btn(
+        ui,
+        t,
+        bs,
+        icons::ungroup,
+        false,
+        p.can_ungroup,
+        Extra::Ungroup.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::UngroupSelection);
+    }
+}
+
+/// 自绘图标按钮（本文件内部用的薄封装，省得每处都写 7 个参数）。
+fn layer_btn(
+    ui: &mut Ui,
+    t: &Theme,
+    size: f32,
+    draw: fn(&egui::Painter, Rect, egui::Color32),
+    active: bool,
+    enabled: bool,
+    tip: &str,
+) -> egui::Response {
+    widgets::icon_btn(ui, t, size, draw, active, enabled, tip)
 }
 
 fn separator(ui: &mut Ui, t: &Theme) {

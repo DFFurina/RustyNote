@@ -1032,27 +1032,24 @@ impl App {
                 },
                 AppCmd::CastStop => self.core.cast.stop(),
                 AppCmd::CastConnect { device_id, pin } => {
-                    let dev = self
-                        .core
-                        .cast
-                        .devices()
-                        .into_iter()
-                        .find(|d| d.device_id == device_id);
-                    match dev {
-                        Some(d) => {
-                            match self.core.cast.connect_sender(&d, &pin) {
-                                Ok(()) => {
-                                    self.core.toast(format!("正在连接 {}", d.name));
-                                    if let Err(e) = self.core.cast.start_sending(
-                                        rustynote_cast::CaptureSource::PrimaryDisplay,
-                                    ) {
-                                        self.core.toast(e);
-                                    }
-                                }
-                                Err(e) => self.core.toast(e),
-                            }
+                    // `manual:<ip>` 绕过发现直连。教室 / 企业 WiFi 常把多播与广播关掉，
+                    // 那时自动发现一台设备都收不到，只能手输对方 IP。
+                    if let Some(rest) = device_id.strip_prefix("manual:") {
+                        match rest.parse::<std::net::IpAddr>() {
+                            Ok(ip) => self.connect_manual(ip, &pin),
+                            Err(_) => self.core.toast(format!("不是有效的 IP：{rest}")),
                         }
-                        None => self.core.toast("设备已离线"),
+                    } else {
+                        let dev = self
+                            .core
+                            .cast
+                            .devices()
+                            .into_iter()
+                            .find(|d| d.device_id == device_id);
+                        match dev {
+                            Some(d) => self.connect_and_send(&d, &pin),
+                            None => self.core.toast("设备已离线"),
+                        }
                     }
                 }
                 AppCmd::CastRefreshDevices => {
@@ -1309,6 +1306,29 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    /// 连接一台设备并开始投屏。发现来的设备与手动直连共用这一段。
+    fn connect_and_send(&mut self, d: &rustynote_cast::DeviceInfo, pin: &str) {
+        match self.core.cast.connect_sender(d, pin) {
+            Ok(()) => {
+                self.core.toast(format!("正在连接 {}", d.name));
+                if let Err(e) = self
+                    .core
+                    .cast
+                    .start_sending(rustynote_cast::CaptureSource::PrimaryDisplay)
+                {
+                    self.core.toast(e);
+                }
+            }
+            Err(e) => self.core.toast(e),
+        }
+    }
+
+    /// 手动直连给定地址（跳过设备发现）。多播/广播被禁的网络里靠这个。
+    fn connect_manual(&mut self, ip: std::net::IpAddr, pin: &str) {
+        let d = self.core.cast.manual_device(ip);
+        self.connect_and_send(&d, pin);
+    }
+
     /// 推进自测脚本一步。每步之后都请求重绘，否则 `ControlFlow::Wait` 会睡住。
     fn drive_smoke(&mut self, el: &ActiveEventLoop) {
         // 超时兜底：任何环节卡住都必须给出结论，不能让 CI 挂到天荒地老。

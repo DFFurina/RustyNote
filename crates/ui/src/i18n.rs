@@ -464,6 +464,20 @@ pub enum Extra {
     StatusFailed,
     Retry,
     Recovering,
+    BringToFront,
+    SendToBack,
+    RaiseLayer,
+    LowerLayer,
+    Lock,
+    Unlock,
+    Group,
+    Ungroup,
+    SelectionHint,
+    LockHint,
+    UnlockHint,
+    GroupHint,
+    UngroupHint,
+    UngroupHintZero,
 }
 
 impl Extra {
@@ -521,6 +535,20 @@ impl Extra {
             Extra::StatusFailed => "失败",
             Extra::Retry => "重试",
             Extra::Recovering => "自动重试中",
+            Extra::BringToFront => "置顶",
+            Extra::SendToBack => "置底",
+            Extra::RaiseLayer => "上移一层",
+            Extra::LowerLayer => "下移一层",
+            Extra::Lock => "锁定",
+            Extra::Unlock => "解锁",
+            Extra::Group => "编组",
+            Extra::Ungroup => "取消编组",
+            Extra::SelectionHint => "先选中元素",
+            Extra::LockHint => "已锁定 {} 个元素",
+            Extra::UnlockHint => "已解锁 {} 个元素",
+            Extra::GroupHint => "已编组 {} 个元素",
+            Extra::UngroupHint => "已取消编组，{} 个子元素恢复",
+            Extra::UngroupHintZero => "选区里没有组合",
         }
     }
 
@@ -571,6 +599,20 @@ impl Extra {
             Extra::StatusFailed => "Failed",
             Extra::Retry => "Retry",
             Extra::Recovering => "Retrying",
+            Extra::BringToFront => "Bring to front",
+            Extra::SendToBack => "Send to back",
+            Extra::RaiseLayer => "Raise one layer",
+            Extra::LowerLayer => "Lower one layer",
+            Extra::Lock => "Lock",
+            Extra::Unlock => "Unlock",
+            Extra::Group => "Group",
+            Extra::Ungroup => "Ungroup",
+            Extra::SelectionHint => "Select something first",
+            Extra::LockHint => "Locked {} elements",
+            Extra::UnlockHint => "Unlocked {} elements",
+            Extra::GroupHint => "Grouped {} elements",
+            Extra::UngroupHint => "Ungrouped, {} children restored",
+            Extra::UngroupHintZero => "No group in selection",
         }
     }
 }

@@ -593,12 +593,6 @@ fn cmd_cast_client(args: &[String]) -> Result<()> {
             break;
         }
     }
-    let Some(device_id) = device_id else {
-        bail!(
-            "用法：rnote cast-client <设备ID|--first> [--pin 1234] [--quality 档] [--seconds N]\n\
-             先用 `rnote cast-host` 在另一台设备上启动接收端，本机会自动发现它。"
-        )
-    };
     let pin = opt(args, "--pin").unwrap_or("");
     let q = opt(args, "--quality")
         .map(quality_from)
@@ -612,29 +606,63 @@ fn cmd_cast_client(args: &[String]) -> Result<()> {
         ..ClientConfig::default()
     })
     .context("初始化发送端失败")?;
-    client.start_discovery().context("启动发现失败")?;
-    println!("正在搜索设备（3 秒）……");
-    std::thread::sleep(Duration::from_secs(3));
 
-    let devices = client.devices();
-    println!("发现 {} 台设备：", devices.len());
-    for d in &devices {
-        println!(
-            "  {:<28} id={} @ {}:{}",
-            d.name, d.device_id, d.addr, d.port
-        );
-    }
-    // `--first` 直接连第一台（同机两进程回环测试、或懒得抄 ID 时用）
-    let target = if device_id == "--first" || device_id == "@first" {
-        devices.first().cloned()
+    // 目标有两种来路：`--host <ip>` 直连，或走设备发现。
+    // 直连那条**完全不启动发现**——教室 WiFi 常把多播/广播关掉，那时只有直连能救；
+    // 信令与媒体端口是协议固定的，所以直连只要一个地址。
+    let target = if let Some(h) = opt(args, "--host") {
+        let ip: std::net::IpAddr = h.parse().with_context(|| format!("--host 地址无效：{h}"))?;
+        println!("直连 {ip}（跳过设备发现，不依赖多播/广播）");
+        // 造一个等价于「发现结果」的设备：端口与协议版本都是常量
+        rustynote_cast::DeviceInfo {
+            device_id: format!("manual:{ip}"),
+            name: format!("直连 {ip}"),
+            addr: ip,
+            port: rustynote_foundation::DEFAULT_SIGNAL_PORT,
+            media_port: rustynote_foundation::DEFAULT_MEDIA_PORT,
+            protocol: rustynote_foundation::PROTOCOL_VERSION,
+            version: String::new(),
+            caps: rustynote_foundation::Capabilities::lan_default(),
+            need_pin: true,
+            busy: false,
+            network: "manual".into(),
+            last_seen_ms: 0,
+        }
     } else {
-        devices
-            .iter()
-            .find(|d| d.device_id.starts_with(device_id))
-            .cloned()
-    };
-    let Some(target) = target else {
-        bail!("没找到匹配 `{device_id}` 的设备（可用 --first 连接第一台）");
+        let Some(device_id) = device_id else {
+            bail!(
+                "用法：rnote cast-client <设备ID|--first|--host IP> [--pin 1234] [--quality 档] [--seconds N]\n\
+                 先用 `rnote cast-host` 在另一台设备上启动接收端，本机会自动发现它；\n\
+                 发现不可用（多播被禁）时用 `--host <对方IP>` 直连。"
+            )
+        };
+        client.start_discovery().context("启动发现失败")?;
+        println!("正在搜索设备（3 秒）……");
+        std::thread::sleep(Duration::from_secs(3));
+
+        let devices = client.devices();
+        println!("发现 {} 台设备：", devices.len());
+        for d in &devices {
+            println!(
+                "  {:<28} id={} @ {}:{}",
+                d.name, d.device_id, d.addr, d.port
+            );
+        }
+        // `--first` 直接连第一台（同机两进程回环测试、或懒得抄 ID 时用）
+        let found = if device_id == "--first" || device_id == "@first" {
+            devices.first().cloned()
+        } else {
+            devices
+                .iter()
+                .find(|d| d.device_id.starts_with(device_id))
+                .cloned()
+        };
+        let Some(t) = found else {
+            bail!(
+                "没找到匹配 `{device_id}` 的设备（可用 --first 连接第一台，或用 --host <IP> 直连）"
+            );
+        };
+        t
     };
     println!("连接到 {} …", target.name);
     client.connect(&target, pin).context("握手失败")?;

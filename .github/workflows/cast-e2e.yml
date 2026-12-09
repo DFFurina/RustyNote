@@ -63,19 +63,30 @@ jobs:
       - name: 构建 rnote
         run: cargo build --release -p rustynote-cli
 
-      - name: 投屏回环（Linux）
+      - name: 投屏回环（Linux · 走发现）
         if: runner.os == 'Linux'
         run: python3 tools/cast_loopback.py --exe target/release/rnote --out cast-loopback-out
 
-      - name: 投屏回环（Windows）
+      - name: 投屏直连回环（Linux · 不启动发现）
+        if: runner.os == 'Linux'
+        run: python3 tools/cast_loopback.py --direct --exe target/release/rnote --out cast-direct-out
+
+      - name: 投屏回环（Windows · 走发现）
         if: runner.os == 'Windows'
         shell: pwsh
         run: python tools/cast_loopback.py --exe target/release/rnote.exe --out cast-loopback-out
+
+      - name: 投屏直连回环（Windows · 不启动发现）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tools/cast_loopback.py --direct --exe target/release/rnote.exe --out cast-direct-out
 
       - name: 上传回环产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cast-loopback-${{ runner.os }}
-          path: cast-loopback-out/
+          path: |
+            cast-loopback-out/
+            cast-direct-out/
           if-no-files-found: warn

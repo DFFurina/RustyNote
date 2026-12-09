@@ -43,6 +43,9 @@ def main() -> int:
     ap.add_argument("--host-seconds", type=int, default=45, help="接收端运行秒数")
     ap.add_argument("--client-seconds", type=int, default=15, help="发送端运行秒数")
     ap.add_argument("--min-frames", type=int, default=10, help="至少应收到的帧数")
+    ap.add_argument("--direct", action="store_true",
+                    help="用 --host 直连，完全不启动设备发现（验证多播/广播被禁也能投屏）")
+    ap.add_argument("--host-ip", default="127.0.0.1", help="--direct 时的目标地址")
     args = ap.parse_args()
 
     if not os.path.isfile(args.exe):
@@ -76,13 +79,26 @@ def main() -> int:
         print(f"host pin = {pin}")
 
         # ---- 发送端：合成图，不需要桌面 ----
+        # 直连模式完全不启动发现：多播/广播被禁的网络（教室 WiFi 常见）里
+        # 自动发现一台设备都收不到，只有手输对方地址能连上。
+        if args.direct:
+            target_args = ["--host", args.host_ip]
+            print(f"直连模式：--host {args.host_ip}（跳过设备发现）")
+        else:
+            target_args = ["--first"]
         res = subprocess.run(
             [
-                args.exe, "cast-client", "--first",
-                "--pin", pin or "",
-                "--seconds", str(args.client_seconds),
-                "--quality", "medium",
-                "--source", "test",
+                args.exe,
+                "cast-client",
+                *target_args,
+                "--pin",
+                pin or "",
+                "--seconds",
+                str(args.client_seconds),
+                "--quality",
+                "medium",
+                "--source",
+                "test",
             ],
             capture_output=True,
             text=True,
@@ -111,7 +127,8 @@ def main() -> int:
 
     frames = len(re.findall(r"收到帧", txt))
     openh264_warn = len(re.findall(r"OpenH264", txt)) + len(re.findall(r"ParamValidation", txt))
-    discovered = "OK" if ("已连接" in txt or "发现设备" in txt) else "NO"
+    # 直连模式下接收端不会出现「发现设备」，成功判据只有帧数
+    discovered = "直连" if args.direct else ("OK" if ("已连接" in txt or "发现设备" in txt) else "NO")
 
     # ---- 断言 ----
     fails = []
@@ -123,6 +140,7 @@ def main() -> int:
         fails.append(f"openh264 告警 {openh264_warn} 条")
 
     summary = (
+        f"模式={'直连（跳过发现）' if args.direct else '设备发现'}\n"
         f"发现并连接={discovered}\n"
         f"收到帧={frames}\n"
         f"openh264告警={openh264_warn}\n"
