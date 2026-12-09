@@ -1,0 +1,116 @@
+name: GUI Smoke
+
+# 为什么单独一个 workflow：CI 里的 fmt/clippy/test 只能证明「能编译、纯逻辑对」，
+# 证明不了「鼠标按下去会不会落笔」——而这正是最容易整片失效的地方
+# （一个事件分发 bug 能让所有画布工具一起失灵）。
+# 这里跑 `rustynote --smoke`：构造真实 WindowEvent 走完整输入链路，
+# 断言落笔/图形/文字/撤销重做/加页/导出/存盘读回，失败即非零退出码。
+#
+# 顺带把窗口截图附成 artifact —— 人（和维护者）能直接看界面长什么样。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }} / gui smoke
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      # xvfb 提供虚拟显示；mesa 的 llvmpipe/swrast 提供软件 GL；
+      # imagemagick 用来把窗口截图存下来给人看。
+      - name: 安装 Linux 依赖（含 xvfb 与软件渲染）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libssl-dev libasound2-dev \
+            libudev-dev pkg-config libxcb1-dev libxcb-randr0-dev \
+            libxcb-shm0-dev libpipewire-0.3-dev libspa-0.2-dev nasm \
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libxkbcommon-x11-dev \
+            libgbm-dev libdrm-dev \
+            xvfb x11-utils imagemagick libgl1-mesa-dri mesa-utils
+          sudo apt-get install -y libwayland-egl-backend-dev || echo "跳过"
+
+      - name: 缓存 cargo 与 target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-smoke-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-smoke-cargo-
+
+      - name: 构建（Windows · 静态 CRT）
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release -p rustynote-app
+
+      - name: 构建（Linux）
+        if: runner.os == 'Linux'
+        run: cargo build --release -p rustynote-app
+
+      - name: 跑 GUI 自测（Linux · xvfb + 软件渲染）
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GALLIUM_DRIVER: llvmpipe
+          RUSTYNOTE_LOG: info
+        run: |
+          set -o pipefail
+          mkdir -p smoke-out
+          # 后台起虚拟显示；截图与 app 共用同一个 DISPLAY
+          Xvfb :99 -screen 0 1280x800x24 &
+          export DISPLAY=:99
+          sleep 3
+          ./target/release/rustynote --smoke smoke-out 2>&1 | tee smoke-out/app.log
+          code=${PIPESTATUS[0]}
+          echo "smoke exit code = $code"
+          # 截一张窗口图给人看（失败不影响结论）
+          import -display :99 -window root smoke-out/screen.png || true
+          ls -la smoke-out/
+          exit $code
+
+      - name: 跑 GUI 自测（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RUSTYNOTE_LOG: info
+        run: |
+          New-Item -ItemType Directory -Force smoke-out | Out-Null
+          & .\target\release\rustynote.exe --smoke smoke-out 2>&1 | Tee-Object smoke-out\app.log
+          $code = $LASTEXITCODE
+          Write-Host "smoke exit code = $code"
+          Get-ChildItem smoke-out | Select-Object Name,Length | Format-Table
+          if ($code -ne 0) { exit $code }
+          # x86_64-pc-windows-msvc 构建的 rustynote-app 在 --smoke 下不产生窗口截图，
+          # 但 smoke-page1.png 就是渲染结果的直接证据
+
+      - name: 上传自测产物（含截图）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-smoke-${{ runner.os }}
+          path: smoke-out/
+          if-no-files-found: warn

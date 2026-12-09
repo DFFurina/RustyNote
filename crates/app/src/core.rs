@@ -1319,6 +1319,11 @@ impl AppCore {
 
     fn on_wheel(&mut self, win: Point, dx: f32, dy: f32, ctrl: bool, mods: Mods) {
         self.mods = mods;
+        // 指针不在画布上时（例如页面栏、工具栏、投屏面板）不要把滚轮算成缩放，
+        // 否则在界面上滚动会把画布缩放掉。
+        if !self.in_canvas(win) {
+            return;
+        }
         if ctrl || mods.command() {
             self.view.zoom_smooth(win, dy);
         } else if mods.shift {

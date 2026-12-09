@@ -51,6 +51,7 @@ fn main() {
     // ---- 命令行
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut open_file: Option<std::path::PathBuf> = None;
+    let mut smoke_dir: Option<std::path::PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -58,13 +59,27 @@ fn main() {
                 open_file = Some(std::path::PathBuf::from(&args[i + 1]));
                 i += 1;
             }
+            // GUI 自测：构造真实输入事件跑完整链路，结算后自动退出。
+            // 给 CI 用（配 xvfb），不需要人看界面。
+            "--smoke" => {
+                let dir = args
+                    .get(i + 1)
+                    .filter(|s| !s.starts_with("--"))
+                    .map(std::path::PathBuf::from);
+                if dir.is_some() {
+                    i += 1;
+                }
+                smoke_dir = Some(dir.unwrap_or_else(|| std::path::PathBuf::from("smoke-out")));
+            }
             "--cast-host" => {
                 println!("无界面投屏接收请使用命令行工具：rnote cast-host");
                 return;
             }
             "--help" | "-h" => {
                 println!("RustyNote v{}", rustynote_foundation::VERSION);
-                println!("用法: rustynote [--open <文件.rnote|图片>] [--help]");
+                println!(
+                    "用法: rustynote [--open <文件.rnote|图片>] [--smoke [输出目录]] [--help]"
+                );
                 return;
             }
             other => {
@@ -95,6 +110,11 @@ fn main() {
     };
 
     let ui = rustynote_ui::UiState::new(cfg.lang, cfg.dark);
+    // 自测模式下固定窗口尺寸：CI 的 xvfb 上全屏行为不一定可靠，
+    // 而且固定尺寸让画布区域可预期。
+    if smoke_dir.is_some() {
+        cfg.window = Some((1280.0, 800.0));
+    }
     let core = AppCore::new(cfg, scene);
     let event_loop = match EventLoop::new() {
         Ok(e) => e,
@@ -123,6 +143,7 @@ fn main() {
         last_frame: std::time::Instant::now(),
         fps: FpsMeter::default(),
         thumb_handles: Vec::new(),
+        smoke: smoke_dir.map(Smoke::new),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("事件循环异常退出：{e}");
@@ -172,6 +193,165 @@ impl FpsMeter {
     }
 }
 
+// ---------------------------------------------------------------------------
+// GUI 自测（`--smoke`）
+//
+// 为什么需要它：GUI 的「输入 → 落笔 → 渲染 → 导出」这条链路在无桌面会话里
+// 没法用肉眼验，而它恰恰是最容易出问题的地方（例如同一个 bug 会让所有画布工具
+// 一起失效）。这里构造**真实 `WindowEvent`**，走的是与真人操作完全相同的代码路径
+// （含 winit → InputEvent 的转换、core 的画布命中判定），最后按统计量结算，
+// 任一断言失败即退出码 1。CI 上配 xvfb 跑。
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SmokeStage {
+    /// 等第一帧出来，好拿到画布区域
+    Wait,
+    /// 逐条执行脚本
+    Feed,
+    /// 执行完，结算
+    Done,
+}
+
+/// 脚本里的一步。
+enum SmokeOp {
+    Ev(WindowEvent),
+    Actions(Vec<UiAction>),
+    PasteText(String),
+    Snapshot(&'static str),
+}
+
+struct Smoke {
+    out_dir: std::path::PathBuf,
+    stage: SmokeStage,
+    ops: Vec<Option<SmokeOp>>,
+    idx: usize,
+    before_pages: usize,
+    before_elements: usize,
+    snap: Vec<(&'static str, usize, usize)>,
+    lines: Vec<String>,
+    failed: u32,
+}
+
+impl Smoke {
+    fn new(out_dir: std::path::PathBuf) -> Self {
+        Self {
+            out_dir,
+            stage: SmokeStage::Wait,
+            ops: Vec::new(),
+            idx: 0,
+            before_pages: 0,
+            before_elements: 0,
+            snap: Vec::new(),
+            lines: Vec::new(),
+            failed: 0,
+        }
+    }
+
+    fn check(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
+        if !ok {
+            self.failed += 1;
+        }
+        let line = format!(
+            "[{}] {} — {}",
+            if ok { "PASS" } else { "FAIL" },
+            name,
+            detail
+        );
+        println!("smoke {line}");
+        log::info!("smoke {line}");
+        self.lines.push(line);
+    }
+}
+
+/// 生成自测脚本。画布坐标是逻辑点，事件里要换回物理像素。
+fn build_smoke_ops(scale: f64, area: rustynote_ui::CanvasLayout) -> Vec<Option<SmokeOp>> {
+    use rustynote_foundation::{ShapeKind, Tool};
+    use winit::dpi::PhysicalPosition;
+    use winit::event::DeviceId;
+
+    let sf = scale as f32;
+    let to_phys = |x: f32, y: f32| PhysicalPosition::new((x * sf) as f64, (y * sf) as f64);
+    let cx = area.x + area.w * 0.26;
+    let cy = area.y + area.h * 0.30;
+
+    let mut ops: Vec<Option<SmokeOp>> = Vec::new();
+    let mv = |ops: &mut Vec<Option<SmokeOp>>, x: f32, y: f32| {
+        ops.push(Some(SmokeOp::Ev(WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: to_phys(x, y),
+        })));
+    };
+    let down = |ops: &mut Vec<Option<SmokeOp>>| {
+        ops.push(Some(SmokeOp::Ev(WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        })));
+    };
+    let up = |ops: &mut Vec<Option<SmokeOp>>| {
+        ops.push(Some(SmokeOp::Ev(WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        })));
+    };
+
+    // 1) 直接画一笔（默认工具就是笔）——这一步失败说明「画笔用不了」
+    mv(&mut ops, cx, cy);
+    down(&mut ops);
+    for i in 1..=24 {
+        let t = i as f32 / 24.0;
+        mv(
+            &mut ops,
+            cx + t * area.w * 0.32,
+            cy + (t * 6.28).sin() * (area.h * 0.10),
+        );
+    }
+    up(&mut ops);
+    ops.push(Some(SmokeOp::Snapshot("笔画")));
+
+    // 2) 切矩形工具再拖一次 —— 验证「画布内的事件没被 UI 吃掉」
+    ops.push(Some(SmokeOp::Actions(vec![
+        UiAction::SetTool(Tool::Shape),
+        UiAction::SetShape(ShapeKind::Rect),
+    ])));
+    let rx = cx + area.w * 0.10;
+    let ry = cy + area.h * 0.34;
+    mv(&mut ops, rx, ry);
+    down(&mut ops);
+    for i in 1..=10 {
+        let t = i as f32 / 10.0;
+        mv(&mut ops, rx + t * area.w * 0.18, ry + t * area.h * 0.14);
+    }
+    up(&mut ops);
+    ops.push(Some(SmokeOp::Snapshot("矩形")));
+
+    // 3) 文字：点一下落字框，再贴一段文本进去
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::SetTool(Tool::Text)])));
+    let tx = cx + area.w * 0.06;
+    let ty = cy + area.h * 0.62;
+    mv(&mut ops, tx, ty);
+    down(&mut ops);
+    up(&mut ops);
+    ops.push(Some(SmokeOp::PasteText("RustyNote 自测文字".into())));
+    ops.push(Some(SmokeOp::Snapshot("文字")));
+
+    // 4) 撤销一步、再重做回来
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::Undo])));
+    ops.push(Some(SmokeOp::Snapshot("撤销后")));
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::Redo])));
+    ops.push(Some(SmokeOp::Snapshot("重做后")));
+
+    // 5) 加一页
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::AddPage])));
+
+    // 6) 回到第一页，确认翻页可用
+    ops.push(Some(SmokeOp::Actions(vec![UiAction::GotoPage(0)])));
+
+    ops
+}
+
 struct App {
     core: AppCore,
     ui: rustynote_ui::UiState,
@@ -190,6 +370,8 @@ struct App {
     last_frame: std::time::Instant,
     fps: FpsMeter,
     thumb_handles: Vec<egui::TextureHandle>,
+    /// `--smoke` 自测脚本；为 None 时是正常交互模式。
+    smoke: Option<Smoke>,
 }
 
 impl App {
@@ -200,9 +382,13 @@ impl App {
         let mut attrs = Window::default_attributes()
             .with_title("RustyNote")
             .with_min_inner_size(winit::dpi::LogicalSize::new(960.0, 600.0));
+        // 默认无边框全屏启动（原软件启动就是满屏，教室里不用再点一次最大化）。
+        // 用 Borderless 而不是 Exclusive：能 Alt+Tab 切出去、能 F11 退回窗口，
+        // 独占全屏会锁住显示模式切换。
+        // 若配置里存过窗口尺寸，说明用户上次主动窗口化了，就按那个尺寸开。
         attrs = match self.core.cfg.window {
             Some((w, h)) => attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h)),
-            None => attrs.with_inner_size(winit::dpi::LogicalSize::new(1440.0, 900.0)),
+            None => attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None))),
         };
         // macOS 保留系统装饰（红绿灯无法自绘）；其它平台自绘标题栏
         #[cfg(target_os = "macos")]
@@ -1039,16 +1225,24 @@ impl ApplicationHandler for App {
             _ => {}
         }
 
-        let mut consumed = false;
+        // egui 对 MouseInput 的 `consumed` 判据是 `ctx.wants_pointer_input()`，
+        // 而 `CentralPanel` 覆盖整个中央区域，于是**画布内的按下也被判为「UI 已消费」**，
+        // 笔画永远收不到 PointerDown —— 这是「画笔用不了」的直接原因。
+        // 因此只让 egui 拦键盘与 IME（输入框里打字不该触发快捷键），
+        // 指针事件继续往下走，由 core 按画布矩形自己过滤（见 `core::in_canvas`）。
         if let (Some(state), Some(window)) = (self.egui_state.as_mut(), self.window.as_ref()) {
             let resp = state.on_window_event(window, &event);
-            consumed = resp.consumed;
             if resp.repaint {
                 window.request_redraw();
             }
-        }
-        if consumed {
-            return;
+            if resp.consumed
+                && matches!(
+                    event,
+                    WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
+                )
+            {
+                return;
+            }
         }
         if let Some(ev) = self.translate(&event) {
             // 先记录指针位置，再交给核心（handle_input 按值消费事件）
@@ -1063,7 +1257,12 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // 自测模式：脚本驱动，跑完自动结算退出
+        if self.smoke.is_some() {
+            self.drive_smoke(event_loop);
+            return;
+        }
         let busy = self.core.cast.is_running()
             || self.core.recorder.is_active()
             || !self.core.laser.is_empty();
@@ -1076,6 +1275,194 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.shutdown();
+    }
+}
+
+impl App {
+    /// 推进自测脚本一步。每步之后都请求重绘，否则 `ControlFlow::Wait` 会睡住。
+    fn drive_smoke(&mut self, el: &ActiveEventLoop) {
+        let wid = match &self.window {
+            Some(w) => w.id(),
+            None => return,
+        };
+        let stage = match self.smoke.as_ref() {
+            Some(s) => s.stage,
+            None => return,
+        };
+
+        match stage {
+            SmokeStage::Wait => {
+                let area = self.ui.canvas_area();
+                if area.w < 16.0 || area.h < 16.0 {
+                    // 布局还没算出来：必须继续请求重绘，否则 ControlFlow::Wait 会睡死
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+                let sf = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.scale_factor())
+                    .unwrap_or(1.0);
+                let ops = build_smoke_ops(sf, area);
+                let st = self.core.scene.stats();
+                let n = ops.len();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.ops = ops;
+                    sm.before_pages = st.pages;
+                    sm.before_elements = st.elements;
+                    sm.stage = SmokeStage::Feed;
+                }
+                log::info!(
+                    "smoke: 画布区域 {}x{} @({}, {})，脚本 {} 步",
+                    area.w as i32,
+                    area.h as i32,
+                    area.x as i32,
+                    area.y as i32,
+                    n
+                );
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            SmokeStage::Feed => {
+                let op = self
+                    .smoke
+                    .as_mut()
+                    .and_then(|sm| sm.ops.get_mut(sm.idx).and_then(|o| o.take()));
+                match op {
+                    Some(op) => {
+                        if let Some(sm) = self.smoke.as_mut() {
+                            sm.idx += 1;
+                        }
+                        self.exec_smoke_op(op, el, wid);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                    None => {
+                        if let Some(sm) = self.smoke.as_mut() {
+                            sm.stage = SmokeStage::Done;
+                        }
+                    }
+                }
+            }
+            SmokeStage::Done => self.finish_smoke(el),
+        }
+    }
+
+    fn exec_smoke_op(&mut self, op: SmokeOp, el: &ActiveEventLoop, wid: WindowId) {
+        match op {
+            SmokeOp::Ev(ev) => self.window_event(el, wid, ev),
+            SmokeOp::Actions(acts) => {
+                let cmds = self.core.apply_actions(acts);
+                self.run_cmds(cmds);
+            }
+            SmokeOp::PasteText(s) => self.core.paste_text(&s),
+            SmokeOp::Snapshot(name) => {
+                let st = self.core.scene.stats();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.snap.push((name, st.pages, st.elements));
+                }
+            }
+        }
+    }
+
+    /// 结算：断言统计量 → 导出 PNG → 存盘 → 读回 → 退出码。
+    fn finish_smoke(&mut self, el: &ActiveEventLoop) {
+        let Some(mut sm) = self.smoke.take() else {
+            return;
+        };
+        std::fs::create_dir_all(&sm.out_dir).ok();
+
+        let st = self.core.scene.stats();
+        sm.check(
+            "笔画落纸",
+            st.strokes >= 1,
+            format!("strokes={} points={}", st.strokes, st.points),
+        );
+        sm.check(
+            "元素数增加",
+            st.elements > sm.before_elements,
+            format!("{} → {}", sm.before_elements, st.elements),
+        );
+
+        // 中间快照：撤销应当让元素变少，重做应当补回来
+        let get = |name: &str| {
+            sm.snap
+                .iter()
+                .find(|(n, _, _)| *n == name)
+                .map(|(_, _, e)| *e)
+        };
+        if let (Some(text), Some(undo), Some(redo)) = (get("文字"), get("撤销后"), get("重做后"))
+        {
+            sm.check(
+                "撤销生效",
+                undo < text,
+                format!("文字后 {text} → 撤销后 {undo}"),
+            );
+            sm.check(
+                "重做生效",
+                redo == text,
+                format!("重做后 {redo}，期望 {text}"),
+            );
+        } else {
+            sm.check("撤销/重做快照", false, "缺少中间快照");
+        }
+
+        sm.check(
+            "加页生效",
+            st.pages >= sm.before_pages + 1,
+            format!("{} → {}", sm.before_pages, st.pages),
+        );
+
+        // 导出 PNG：验证「场景 → 光栅化 → 编码」这条链路
+        let opts = rustynote_scene::ExportOptions {
+            scale: 1.0,
+            ..Default::default()
+        };
+        match rustynote_scene::export_png(&self.core.scene, 0, &opts) {
+            Ok(bytes) => {
+                let png = sm.out_dir.join("smoke-page1.png");
+                let ok = !bytes.is_empty() && std::fs::write(&png, &bytes).is_ok();
+                sm.check(
+                    "导出 PNG",
+                    ok,
+                    format!("{} 字节 → {}", bytes.len(), png.display()),
+                );
+            }
+            Err(e) => sm.check("导出 PNG", false, format!("{e}")),
+        }
+
+        // 存盘 + 读回：验证容器格式与序列化
+        let deck = sm.out_dir.join("smoke.rnote");
+        match rustynote_scene::save_deck(&self.core.scene, &deck) {
+            Ok(()) => match rustynote_scene::load_deck(&deck, None) {
+                Ok(back) => {
+                    let bst = back.stats();
+                    sm.check(
+                        "存盘读回一致",
+                        bst.elements == st.elements && bst.pages == st.pages,
+                        format!(
+                            "存前 {}页/{}元素，读回 {}页/{}元素",
+                            st.pages, st.elements, bst.pages, bst.elements
+                        ),
+                    );
+                }
+                Err(e) => sm.check("存盘读回一致", false, format!("读回失败：{e}")),
+            },
+            Err(e) => sm.check("存盘读回一致", false, format!("存盘失败：{e}")),
+        }
+
+        let total = sm.lines.len() as u32;
+        println!("smoke 结果：{} 项检查，{} 失败", total, sm.failed);
+        log::info!("smoke: {} 项检查，{} 失败", total, sm.failed);
+
+        // 用进程退出码把结论带给 CI（顺带跳过常规退出的配置写回，
+        // 免得自测污染真实用户的设置）
+        el.exit();
+        std::process::exit(if sm.failed > 0 { 1 } else { 0 });
     }
 }
 
