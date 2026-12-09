@@ -71,6 +71,9 @@ pub enum UiAction {
     GroupSelection,
     /// 取消编组（选区）。
     UngroupSelection,
+    /// 投屏抓哪个显示器（None = 主显示器）。抓屏层早支持多显示器，
+    /// 但启动投屏那处写死了主屏，接了投影仪的副屏没法选。
+    CastSetDisplay(Option<u32>),
     CastStart,
     CastStop,
     /// device_id, pin

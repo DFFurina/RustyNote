@@ -1311,11 +1311,12 @@ impl App {
         match self.core.cast.connect_sender(d, pin) {
             Ok(()) => {
                 self.core.toast(format!("正在连接 {}", d.name));
-                if let Err(e) = self
-                    .core
-                    .cast
-                    .start_sending(rustynote_cast::CaptureSource::PrimaryDisplay)
-                {
+                // 用用户选的显示器；没选才是主屏。教室里接了投影仪的副屏靠这个。
+                let src = match self.core.cast_display {
+                    Some(id) => rustynote_cast::CaptureSource::Display(id),
+                    None => rustynote_cast::CaptureSource::PrimaryDisplay,
+                };
+                if let Err(e) = self.core.cast.start_sending(src) {
                     self.core.toast(e);
                 }
             }

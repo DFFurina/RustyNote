@@ -130,6 +130,11 @@ pub struct UiState {
     /// 手动直连的目标地址。多播/广播被禁时靠它——写不出二维码、也发现不到
     /// 任何设备的网络里，只有手输对方 IP 能连上。
     pub(crate) manual_ip: String,
+    /// 可用显示器：(xcap id, 名称, 宽, 高)。**打开投屏面板时枚举一次**并缓存——
+    /// 枚举要调系统 API，逐帧调太贵。
+    pub(crate) displays: Vec<(u32, String, u32, u32)>,
+    /// 当前选中的显示器 id（None = 主显示器）。改动会推给 core。
+    pub(crate) selected_display: Option<u32>,
     pub(crate) selected_device: Option<String>,
     pub(crate) host_only: bool,
     pub(crate) auto_quality_local: bool,
@@ -174,6 +179,8 @@ impl UiState {
             page_drop: None,
             pin_input: String::new(),
             manual_ip: String::new(),
+            displays: Vec::new(),
+            selected_display: None,
             selected_device: None,
             host_only: true,
             auto_quality_local: true,
@@ -226,6 +233,11 @@ impl UiState {
 
     /// 面板开合（app 也可用）。
     pub fn set_mirror_open(&mut self, open: bool) {
+        // 打开投屏面板时枚举一次显示器并缓存。放到这里而不是逐帧做，
+        // 是因为枚举要调系统 API；也不要放启动路径上，那会拖慢启动速度。
+        if open && self.displays.is_empty() {
+            self.displays = rustynote_cast::CaptureSource::list_displays();
+        }
         self.mirror_open = open;
     }
 

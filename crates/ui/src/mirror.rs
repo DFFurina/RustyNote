@@ -487,6 +487,31 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut 
                     }
                 }
             }
+            // ---- 抓屏目标显示器 ----
+            if st.displays.len() > 1 {
+                widgets::section(ui, t, Extra::CaptureDisplay.text(lang));
+                let mut pick = st.selected_display;
+                ui.horizontal_wrapped(|ui| {
+                    // 「主显示器」= 不指定，交给系统
+                    if ui
+                        .selectable_label(pick.is_none(), Extra::PrimaryDisplay.text(lang))
+                        .clicked()
+                    {
+                        pick = None;
+                    }
+                    for (id, name, w, h) in st.displays.clone() {
+                        let label = format!("{name} ({w}×{h})");
+                        if ui.selectable_label(pick == Some(id), label).clicked() {
+                            pick = Some(id);
+                        }
+                    }
+                });
+                if pick != st.selected_display {
+                    st.selected_display = pick;
+                    out.push(UiAction::CastSetDisplay(pick));
+                }
+            }
+
             let mut host_only = st.host_only;
             if widgets::toggle(ui, t, &mut host_only, lang.t(TextKey::HostOnly)) {
                 st.host_only = host_only;

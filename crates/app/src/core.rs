@@ -133,6 +133,11 @@ pub struct AppCore {
     /// 形状填充色。`None` = 只描边（默认）；`Some` = 实心填充。
     /// 一直是 `None` 硬编码，所以填充功能「内核支持、插进去却永远没有」。
     pub shape_fill: Option<Rgba>,
+    /// 投屏抓哪个显示器。`None` = 主显示器。
+    ///
+    /// 抓屏层早就支持多显示器（`CaptureSource::Display(id)` + `list_displays()`），
+    /// 但启动投屏那处写死了 `PrimaryDisplay`——教室里接了投影仪的副屏根本选不了。
+    pub cast_display: Option<u32>,
     pub shape_kind: ShapeKind,
     pub bg_style: BackgroundStyle,
     pub page_bg: Rgba,
@@ -188,6 +193,7 @@ impl AppCore {
             tool: Tool::Pen,
             pen: PenStyle::default(),
             shape_fill: None,
+            cast_display: None,
             shape_kind: ShapeKind::Rect,
             bg_style: BackgroundStyle::Plain,
             page_bg: Rgba::WHITE,
@@ -513,6 +519,9 @@ impl AppCore {
             // 截图：原来这里只弹一个写了「截图」二字的提示，等于按了没反应。
             // 真正的抓屏交给外壳（platform 的 xcap 后端），core 只发命令。
             A::Screenshot => self.cmds.push(AppCmd::CaptureScreen),
+            A::CastSetDisplay(id) => {
+                self.cast_display = id;
+            }
             A::CastStart => self.cmds.push(AppCmd::CastStart),
             A::CastStop => self.cmds.push(AppCmd::CastStop),
             A::CastConnect(device_id, pin) => {
