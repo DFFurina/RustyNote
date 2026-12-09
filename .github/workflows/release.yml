@@ -126,6 +126,10 @@ jobs:
   release:
     name: 发布 Release
     needs: package
+    # `needs` 的默认条件是 `success()`，而 runner 排不上队时作业是 **cancelled**
+    # 而不是 failure——`continue-on-error` 管不了这个，于是「发布」被 skip，
+    # 另外两个平台明明打包好了却谁也拿不到。`!cancelled()` 让取消不再阻塞发布。
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码（取 Release 正文）
