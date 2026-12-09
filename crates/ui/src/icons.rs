@@ -703,7 +703,7 @@ pub fn arrow_up(p: &Painter, r: Rect, c: Color32) {
 
 /// 置顶：实心块压到最前 + 向上箭头。
 pub fn bring_front(p: &Painter, r: Rect, c: Color32) {
-    boxs(p, r, 0.16, 0.42, 0.56, 0.82, 1.4, soft(c, 160));
+    boxs(p, r, 0.16, 0.42, 0.56, 0.82, 1.4, 1.4, soft(c, 160));
     boxf(p, r, 0.16, 0.42, 0.56, 0.82, 1.4, c);
     seg(p, u(r, 0.70, 0.86), u(r, 0.70, 0.26), 1.5, c);
     pline(p, r, &[(0.56, 0.40), (0.70, 0.22), (0.84, 0.40)], 1.5, c);
@@ -712,7 +712,7 @@ pub fn bring_front(p: &Painter, r: Rect, c: Color32) {
 /// 置底：实心块沉到最后 + 向下箭头。
 pub fn send_back(p: &Painter, r: Rect, c: Color32) {
     boxf(p, r, 0.16, 0.18, 0.56, 0.58, 1.4, c);
-    boxs(p, r, 0.16, 0.18, 0.56, 0.58, 1.4, soft(c, 160));
+    boxs(p, r, 0.16, 0.18, 0.56, 0.58, 1.4, 1.4, soft(c, 160));
     seg(p, u(r, 0.70, 0.14), u(r, 0.70, 0.74), 1.5, c);
     pline(p, r, &[(0.56, 0.60), (0.70, 0.78), (0.84, 0.60)], 1.5, c);
 }
