@@ -2433,6 +2433,11 @@ mod tests {
         assert_eq!(c.scene.current_page().elements.len(), 3, "撤销应拆回");
         c.apply_one(UiAction::Redo);
         assert_eq!(c.scene.current_page().elements.len(), 1);
+        // undo/redo 之后选区会被清理（`Scene::post_history_move` 只保留仍然存在的 id），
+        // 所以拆组合前得重新选中它——界面上用户也正是这么操作的。
+        // 取消编组本身只作用于「选中的组合」，没选中就什么都不做（按钮那时是禁用的）。
+        let gid = c.scene.current_page().elements[0].id().as_str().to_string();
+        c.scene.select(vec![gid]);
         c.apply_one(UiAction::UngroupSelection);
         assert_eq!(
             c.scene.current_page().elements.len(),
