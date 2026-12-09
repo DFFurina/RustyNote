@@ -193,6 +193,19 @@ pub fn tool_image(p: &Painter, r: Rect, c: Color32) {
     dot(p, r, 0.66, 0.36, 0.06, c);
 }
 
+/// 表格：外框 + 一横一竖。
+pub fn tool_table(p: &Painter, r: Rect, c: Color32) {
+    ploop(
+        p,
+        r,
+        &[(0.16, 0.22), (0.84, 0.22), (0.84, 0.78), (0.16, 0.78)],
+        1.3,
+        c,
+    );
+    pline(p, r, &[(0.16, 0.50), (0.84, 0.50)], 1.1, c);
+    pline(p, r, &[(0.50, 0.22), (0.50, 0.78)], 1.1, c);
+}
+
 /// 保存：软盘（外框 + 上部滑块 + 下部标签框）。
 pub fn save(p: &Painter, r: Rect, c: Color32) {
     ploop(

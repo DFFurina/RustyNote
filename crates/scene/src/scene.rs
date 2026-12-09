@@ -590,6 +590,71 @@ impl Scene {
         id
     }
 
+    /// 插入一个 `rows × cols` 的表格网格，并选中全部格子。
+    ///
+    /// 两个刻意的取舍：
+    ///
+    /// * **不新增元素类型**：`ElementBody` 的引用散在 10 个文件、110 处，
+    ///   新增变体会让所有带 `_` 兜底的 `match` 静默走默认分支——表格插进去却
+    ///   看不见、导不出、选不中。用现有矩形拼装，渲染 / 导出 / 命中 / 撤销
+    ///   全部现成可用。
+    /// * **不打包成 `Group`**：`Group` 在本模块只处理了 2 处，支持很薄。
+    ///   改成「插入后直接全选」，整体拖动交给已有的多选逻辑。
+    ///
+    /// 单元格文字由用户用文字工具双击填入（与其它元素同一套交互）。
+    pub fn insert_table(
+        &mut self,
+        rect: Rect,
+        rows: usize,
+        cols: usize,
+        line: Rgba,
+        line_w: f32,
+    ) -> Vec<Id> {
+        let rows = rows.clamp(1, 20);
+        let cols = cols.clamp(1, 20);
+        let cw = rect.width() / cols as f32;
+        let ch = rect.height() / rows as f32;
+        let z = self.current_z();
+        let mut ids = Vec::with_capacity(rows * cols);
+        let mut cells = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                let cell = Rect::new(
+                    rect.min.x + cw * c as f32,
+                    rect.min.y + ch * r as f32,
+                    cw,
+                    ch,
+                );
+                let e = Element::new(
+                    ElementBody::Shape(ShapeElement {
+                        kind: ShapeKind::Rect,
+                        rect: cell,
+                        stroke_color: line,
+                        stroke_width: line_w,
+                        fill: None,
+                        rotation: 0.0,
+                        corner_radius: 0.0,
+                    }),
+                    z,
+                );
+                ids.push(e.id().clone());
+                cells.push(e);
+            }
+        }
+        // 整批放在**一层** with_page_change 里：`add_shape` 每调用一次就记一条
+        // history，逐个调的话 3×4 表格会变成 12 步撤销，用户按一次 Ctrl+Z 只掉
+        // 一个格子。`finish_diff` 是按元素 ID 求差的，所以这里会得到
+        // 「12 个新增」这**一条** change。
+        self.with_page_change(|page, b| {
+            for e in &cells {
+                b.added(e);
+                page.elements.push(e.clone());
+            }
+        });
+        self.select(ids.iter().map(|i| i.as_str().to_string()).collect());
+        ids
+    }
+
     /// 添加文字。
     pub fn add_text(
         &mut self,
@@ -1272,6 +1337,53 @@ mod tests {
         // 竖切一刀
         let n = s.erase_segment(Point::new(50.0, 0.0), Point::new(50.0, 100.0), 2.0);
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn insert_table_is_one_undo_step() {
+        let mut s = Scene::new();
+        let ids = s.insert_table(Rect::new(0.0, 0.0, 300.0, 200.0), 3, 4, Rgba::BLACK, 1.5);
+        assert_eq!(ids.len(), 12, "3×4 应有 12 个格子");
+        assert_eq!(s.selection().ids().len(), 12, "插入后应全部选中");
+        assert_eq!(s.stats().elements, 12);
+
+        // 整张表必须只占**一步**撤销：逐个 add_shape 的实现会变成 12 步，
+        // 用户按一次 Ctrl+Z 只掉一个格子。
+        assert!(s.undo());
+        assert_eq!(s.stats().elements, 0, "一次撤销应清掉整张表");
+        assert!(s.redo());
+        assert_eq!(s.stats().elements, 12, "重做应整张恢复");
+
+        // 格子铺满给定矩形且左上角互不重合（3×4 应该有 12 个不同交点）
+        let mut mins: Vec<(i32, i32)> = s
+            .current_page()
+            .elements
+            .iter()
+            .map(|e| {
+                let b = e.bounds();
+                ((b.min.x * 10.0) as i32, (b.min.y * 10.0) as i32)
+            })
+            .collect();
+        mins.sort_unstable();
+        mins.dedup();
+        assert_eq!(mins.len(), 12, "格子的左上角不该重合");
+    }
+
+    #[test]
+    fn insert_table_clamps_extreme_sizes() {
+        let mut s = Scene::new();
+        // 0 行 0 列不该 panic，也不该产生空表
+        let ids = s.insert_table(Rect::new(0.0, 0.0, 100.0, 100.0), 0, 0, Rgba::BLACK, 1.0);
+        assert_eq!(ids.len(), 1, "0×0 会被夹到 1×1");
+        // 超大值要夹到上限，否则一屏插进去几十万个矩形
+        let ids = s.insert_table(
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            999,
+            999,
+            Rgba::BLACK,
+            1.0,
+        );
+        assert_eq!(ids.len(), 400, "上限定为 20×20");
     }
 
     #[test]

@@ -126,6 +126,20 @@ fn inner(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     {
         out.push(UiAction::ImportFile);
     }
+    // 表格：默认插 3×3。行列数以后可以做成下拉选择，先给一个能用的默认值。
+    if widgets::icon_btn(
+        ui,
+        t,
+        s,
+        icons::tool_table,
+        false,
+        true,
+        Extra::Table.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::InsertTable(3, 3));
+    }
 
     // ---- 拖动区：吃掉中间的剩余宽度 ----
     let (_, dresp) = ui.allocate_exact_size(

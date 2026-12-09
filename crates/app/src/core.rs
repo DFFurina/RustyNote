@@ -418,6 +418,7 @@ impl AppCore {
                 self.cmds.push(AppCmd::InvalidateThumbs);
             }
             A::ImportImage => self.cmds.push(AppCmd::ImportFile(PathBuf::new())),
+            A::InsertTable(rows, cols) => self.insert_table(rows as usize, cols as usize),
             A::Screenshot => self.cmds.push(AppCmd::Toast(self.t(TextKey::Screenshot))),
             A::CastStart => self.cmds.push(AppCmd::CastStart),
             A::CastStop => self.cmds.push(AppCmd::CastStop),
@@ -501,6 +502,32 @@ impl AppCore {
                 self.pen = PenStyle::default();
             }
         }
+    }
+
+    /// 在当前视野中心插入一个 `rows × cols` 的表格网格。
+    ///
+    /// 尺寸按单元格接近正方来定，并夹在页面范围内；插入后切到选择工具，
+    /// 方便直接整体拖动（格子已被全选）。
+    fn insert_table(&mut self, rows: usize, cols: usize) {
+        let rows = rows.clamp(1, 20);
+        let cols = cols.clamp(1, 20);
+        let page = self.scene.current_page().size;
+        let w = (page.width * 0.5).clamp(120.0, 900.0);
+        // 让单元格接近正方形：总高 = 宽 × (行/列) / 1.6
+        let h = (w * rows as f32 / cols as f32 / 1.6).clamp(60.0, page.height * 0.8);
+        let center = self.view.visible_world().center();
+        let rect = Rect::from_center(center, Size::new(w, h));
+        let ids = self
+            .scene
+            .insert_table(rect, rows, cols, self.pen.color, 1.5);
+        if ids.is_empty() {
+            return;
+        }
+        self.after_doc_change();
+        // 插入完切到选择工具：格子已全选，用户可以直接拖着走
+        self.set_tool(Tool::Select);
+        let msg = format!("插入表格 {rows}×{cols}");
+        self.toast(msg);
     }
 
     fn copy_selection(&mut self) {

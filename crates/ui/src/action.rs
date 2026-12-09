@@ -37,6 +37,8 @@ pub enum UiAction {
     ExportPng,
     ExportPdf,
     ImportFile,
+    /// 插入表格（行, 列）。
+    InsertTable(u32, u32),
     CastStart,
     CastStop,
     /// device_id, pin
