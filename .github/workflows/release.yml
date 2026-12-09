@@ -15,8 +15,11 @@ jobs:
   package:
     name: ${{ matrix.os }} / package
     runs-on: ${{ matrix.os }}
-    # macOS runner 排不上队时会在 ~900s 后 cancelled，而它一旦失败，
-    # 后面的「发布 Release」就被 skipped —— 整次发版白等。限住等待时间。
+    # macOS runner 排不上队时会在 ~900s 后 cancelled（实测连续多次）。
+    # 它一挂，后面的「发布 Release」就被 skipped，**另外两个平台明明已经打包好了
+    # 却谁也拿不到**。所以这里不让它阻塞发布：macOS 缺了就从资产列表里看得出来，
+    # 这比整次发版白等要好。
+    continue-on-error: true
     timeout-minutes: 30
     strategy:
       fail-fast: false
