@@ -80,6 +80,10 @@ fn extra_text_bilingual_and_quality_labels() {
         Extra::PageSize,
         Extra::CaptureDisplay,
         Extra::PrimaryDisplay,
+        Extra::AddRow,
+        Extra::DelRow,
+        Extra::AddCol,
+        Extra::DelCol,
         // 工具栏层级 / 锁定 / 编组用的，2026-12 新增
         Extra::BringToFront,
         Extra::SendToBack,

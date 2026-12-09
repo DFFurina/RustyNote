@@ -13,6 +13,12 @@ pub enum UiAction {
     /// 页面尺寸（宽, 高）。`Scene::set_page_size` 早就有，但全仓无调用方
     /// —— 换纸大小这件事一直没法做。
     SetPageSize(f32, f32),
+    /// 表格增删行列。表格在模型层就是一排列齐的矩形（没有 Table 元素类型），
+    /// 所以这几个动作靠**几何推断网格**找到行列，再整表重画。
+    AddTableRow,
+    RemoveTableRow,
+    AddTableCol,
+    RemoveTableCol,
     /// 形状填充色（None = 只描边）。同时落到默认值与选中的形状。
     SetShapeFill(Option<Rgba>),
     /// 图片水平 / 垂直翻转。渲染早就支持 `ImageElement.flip_h/flip_v`，

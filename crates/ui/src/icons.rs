@@ -734,6 +734,56 @@ pub fn flip_v(p: &Painter, r: Rect, c: Color32) {
 }
 
 // ---------------------------------------------------------------------------
+// 表格增删行列
+// ---------------------------------------------------------------------------
+
+/// 表格示意 + 右下角加减号。
+///
+/// `by_row` 决定格子的排布方向，好让「加行」和「加列」能一眼分开：
+/// 横排格子 = 动行，竖排格子 = 动列。
+fn table_glyph(p: &Painter, r: Rect, c: Color32, by_row: bool, plus: bool) {
+    if by_row {
+        for k in 0..3 {
+            let y = 0.18 + 0.24 * k as f32;
+            seg(p, u(r, 0.14, y), u(r, 0.62, y), 1.3, soft(c, 200));
+        }
+        for k in 0..2 {
+            let x = 0.14 + 0.48 * k as f32;
+            seg(p, u(r, x, 0.18), u(r, x, 0.66), 1.1, soft(c, 160));
+        }
+    } else {
+        for k in 0..3 {
+            let x = 0.18 + 0.22 * k as f32;
+            seg(p, u(r, x, 0.18), u(r, x, 0.66), 1.3, soft(c, 200));
+        }
+        for k in 0..2 {
+            let y = 0.18 + 0.48 * k as f32;
+            seg(p, u(r, 0.18, y), u(r, 0.62, y), 1.1, soft(c, 160));
+        }
+    }
+    if plus {
+        seg(p, u(r, 0.84, 0.56), u(r, 0.84, 0.86), 1.8, c);
+    }
+    seg(p, u(r, 0.70, 0.71), u(r, 0.98, 0.71), 1.8, c);
+}
+
+pub fn table_add_row(p: &Painter, r: Rect, c: Color32) {
+    table_glyph(p, r, c, true, true);
+}
+
+pub fn table_del_row(p: &Painter, r: Rect, c: Color32) {
+    table_glyph(p, r, c, true, false);
+}
+
+pub fn table_add_col(p: &Painter, r: Rect, c: Color32) {
+    table_glyph(p, r, c, false, true);
+}
+
+pub fn table_del_col(p: &Painter, r: Rect, c: Color32) {
+    table_glyph(p, r, c, false, false);
+}
+
+// ---------------------------------------------------------------------------
 // 文字样式
 // ---------------------------------------------------------------------------
 

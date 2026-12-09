@@ -107,6 +107,11 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
 
     separator(ui, t);
 
+    // ---- 中间：表格增删行列（作用于选中的表格格子）----
+    table_group(ui, t, p, out);
+
+    separator(ui, t);
+
     // ---- 中间：文字样式（字号档位 / B / I / U / 对齐）----
     text_group(ui, t, p, out);
 
@@ -270,6 +275,70 @@ fn fill_flip_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     .clicked()
     {
         out.push(UiAction::FlipVertical);
+    }
+}
+
+/// 表格增删行列。
+///
+/// 只在「选中少于两个元素」时禁用——那是最明显的无效情况。选中了别的东西
+/// （不是规整表格）时按钮是可用的，core 会在推断失败时给提示，不静默。
+fn table_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
+    let lang = p.lang;
+    let bs = t.button * 0.86;
+    // can_group 就是「选中 ≥2 个」，正好是表格式判断的下界
+    let on = p.can_group;
+
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::table_add_row,
+        false,
+        on,
+        Extra::AddRow.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::AddTableRow);
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::table_del_row,
+        false,
+        on,
+        Extra::DelRow.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::RemoveTableRow);
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::table_add_col,
+        false,
+        on,
+        Extra::AddCol.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::AddTableCol);
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::table_del_col,
+        false,
+        on,
+        Extra::DelCol.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::RemoveTableCol);
     }
 }
 

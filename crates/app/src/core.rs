@@ -361,6 +361,10 @@ impl AppCore {
             A::SetTool(t) => self.set_tool(t),
             A::SetPenColor(c) => self.pen.color = c,
             A::SetPenWidth(w) => self.pen.width = w.clamp(0.5, 64.0),
+            A::AddTableRow => self.table_shape(|s| s.add_table_row()),
+            A::RemoveTableRow => self.table_shape(|s| s.remove_table_row()),
+            A::AddTableCol => self.table_shape(|s| s.add_table_col()),
+            A::RemoveTableCol => self.table_shape(|s| s.remove_table_col()),
             A::SetPageSize(w, h) => {
                 let i = self.scene.page_idx();
                 self.scene
@@ -1449,6 +1453,20 @@ impl AppCore {
     }
 
     /// 把包围盒变化映射到选中元素：目前支持平移 + 等比缩放（图形/图片/文字）。
+    /// 表格增删行列的统一收尾：**推断不出来时必须说话**。
+    ///
+    /// `grow_table` 返回 `None` 有两种原因（选区不成表格 / 已经只剩一行一列），
+    /// 两者都该给提示——这几个按钮点了没反应是最难查的一类问题。
+    fn table_shape(&mut self, f: impl Fn(&mut Scene) -> Option<usize>) {
+        match f(&mut self.scene) {
+            Some(n) => {
+                self.after_doc_change();
+                self.toast(format!("表格已更新（{n} 格）"));
+            }
+            None => self.toast("请先选中表格的格子（至少两个），且不能减到只剩一行一列"),
+        }
+    }
+
     /// 把选中元素的旋转角设为 `angle`（弧度）。
     ///
     /// 绕**元素自身中心**转——渲染层就是这么画的（GPU 走

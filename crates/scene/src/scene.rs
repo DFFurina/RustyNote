@@ -690,6 +690,129 @@ impl Scene {
     ///   改成「插入后直接全选」，整体拖动交给已有的多选逻辑。
     ///
     /// 单元格文字由用户用文字工具双击填入（与其它元素同一套交互）。
+    /// 从选区推断表格网格，然后在**末尾**加一行。
+    ///
+    /// 表格在模型层就是「一排排严格对齐的矩形」——没有 `Table` 元素类型，
+    /// 也不打算加：`ElementBody` 有 110 处引用，加变体会让带 `_ =>` 的兜底处
+    /// **静默漏画**（不报错，就是画不出来）。所以增删行列靠几何推断。
+    ///
+    /// 只做「末尾加 / 删末尾」不做「中间插入」：后者要把下方所有元素整体下移，
+    /// 会牵连页面里不相关的元素，收益不抵复杂度。
+    pub fn add_table_row(&mut self) -> Option<usize> {
+        self.grow_table(true, true)
+    }
+
+    /// 在表格末尾**减**一行。
+    pub fn remove_table_row(&mut self) -> Option<usize> {
+        self.grow_table(true, false)
+    }
+
+    /// 在表格末尾加一列。
+    pub fn add_table_col(&mut self) -> Option<usize> {
+        self.grow_table(false, true)
+    }
+
+    /// 在表格末尾减一列。
+    pub fn remove_table_col(&mut self) -> Option<usize> {
+        self.grow_table(false, false)
+    }
+
+    /// 增删行列的公共实现（`by_row` 决定动行还是列，`grow` 决定加还是减）。
+    fn grow_table(&mut self, by_row: bool, grow: bool) -> Option<usize> {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.len() < 2 {
+            return None;
+        }
+        let cells: Vec<(String, Rect)> = self
+            .current_page()
+            .elements
+            .iter()
+            .filter(|e| ids.iter().any(|i| i == e.id().as_str()))
+            .filter_map(|e| match &e.body {
+                ElementBody::Shape(s) if s.kind == ShapeKind::Rect => {
+                    Some((e.id().as_str().to_string(), s.rect))
+                }
+                _ => None,
+            })
+            .collect();
+        if cells.len() < 2 {
+            return None;
+        }
+        let grid = infer_table_grid(&cells)?;
+        let (n_rows, n_cols) = (grid.row_y.len(), grid.col_x.len());
+
+        // 减到只剩一行/一列就不给减了（否则「表格」会退化成一根线）
+        if !grow && (if by_row { n_rows } else { n_cols }) <= 1 {
+            return None;
+        }
+
+        let (cw, ch) = (grid.cell_w, grid.cell_h);
+        let clear: Vec<String> = cells.iter().map(|(id, _)| id.clone()).collect();
+
+        // 新格子沿用已有格子的描边样式（取第一个，表格格子本来样式一致）
+        let (line, line_w) = self
+            .current_page()
+            .elements
+            .iter()
+            .find(|e| clear.iter().any(|i| i == e.id().as_str()))
+            .and_then(|e| match &e.body {
+                ElementBody::Shape(s) => Some((s.stroke_color, s.stroke_width)),
+                _ => None,
+            })
+            .unwrap_or((Rgba::BLACK, 1.0));
+
+        let z = self.current_z();
+        let (x0, y0) = (grid.col_x[0], grid.row_y[0]);
+        let (new_rows, new_cols) = if by_row {
+            (if grow { n_rows + 1 } else { n_rows - 1 }, n_cols)
+        } else {
+            (n_rows, if grow { n_cols + 1 } else { n_cols - 1 })
+        };
+
+        // 整张表重画：格宽高不变，只是行列数变了。这样「删一行」也不必
+        // 逐格算偏移；格子数在 20×20 以内，重建的成本可以忽略。
+        let mut fresh: Vec<Element> = Vec::with_capacity(new_rows * new_cols);
+        let mut new_ids: Vec<Id> = Vec::with_capacity(new_rows * new_cols);
+        for r in 0..new_rows {
+            for c in 0..new_cols {
+                let cell = Rect::new(x0 + cw * c as f32, y0 + ch * r as f32, cw, ch);
+                let e = Element::new(
+                    ElementBody::Shape(ShapeElement {
+                        kind: ShapeKind::Rect,
+                        rect: cell,
+                        stroke_color: line,
+                        stroke_width: line_w,
+                        fill: None,
+                        rotation: 0.0,
+                        corner_radius: 0.0,
+                    }),
+                    z,
+                );
+                new_ids.push(e.id().clone());
+                fresh.push(e);
+            }
+        }
+
+        self.with_page_change(|page, b| {
+            let mut i = 0;
+            while i < page.elements.len() {
+                if clear.iter().any(|x| x == page.elements[i].id().as_str()) {
+                    let old = page.elements.remove(i);
+                    b.removed(&old);
+                } else {
+                    i += 1;
+                }
+            }
+            for e in &fresh {
+                b.added(e);
+                page.elements.push(e.clone());
+            }
+            page.elements.sort_by_key(|e| e.meta.z);
+        });
+        self.select(new_ids.iter().map(|i| i.as_str().to_string()).collect());
+        Some(new_rows * new_cols)
+    }
+
     pub fn insert_table(
         &mut self,
         rect: Rect,
@@ -1563,6 +1686,66 @@ impl Default for Scene {
     }
 }
 
+/// 从一组矩形推断出的表格网格。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableGrid {
+    /// 列左边界（升序）。
+    pub col_x: Vec<f32>,
+    /// 行上边界（升序）。
+    pub row_y: Vec<f32>,
+    /// 单元格宽 / 高（取中位数：个别格子偏了也不会把整表带歪）。
+    pub cell_w: f32,
+    pub cell_h: f32,
+}
+
+/// 从「一组矩形」推断表格网格；不是一张规整的表就返回 `None`。
+///
+/// 依据是「同一列/行的格子左边界（上边界）严格相等」——格子由 `insert_table`
+/// 用 `cw * c` / `ch * r` 算出来，天然满足。坐标落在 `tol` 内视为同一列/行
+/// （容忍浮点误差）。另外要求 `行数 × 列数 == 格子数`，否则这堆矩形不成表。
+pub fn infer_table_grid(cells: &[(String, Rect)]) -> Option<TableGrid> {
+    let first = cells.first()?.1;
+    let tol = (first.width().min(first.height()) * 0.25).max(1.0);
+    let col_x = cluster(cells.iter().map(|(_, r)| r.min.x), tol)?;
+    let row_y = cluster(cells.iter().map(|(_, r)| r.min.y), tol)?;
+    if col_x.len() * row_y.len() != cells.len() {
+        return None;
+    }
+    let mut ws: Vec<f32> = cells.iter().map(|(_, r)| r.width()).collect();
+    let mut hs: Vec<f32> = cells.iter().map(|(_, r)| r.height()).collect();
+    Some(TableGrid {
+        col_x,
+        row_y,
+        cell_w: median(&mut ws),
+        cell_h: median(&mut hs),
+    })
+}
+
+/// 把一组坐标按容差聚成升序的几个「桶」。
+fn cluster(vals: impl Iterator<Item = f32>, tol: f32) -> Option<Vec<f32>> {
+    let mut v: Vec<f32> = vals.collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = vec![v[0]];
+    for x in v.iter().skip(1) {
+        let last = out.last().copied().unwrap_or(0.0);
+        if (x - last).abs() > tol {
+            out.push(*x);
+        }
+    }
+    Some(out)
+}
+
+fn median(v: &mut [f32]) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v[v.len() / 2]
+}
+
 /// 两条线段是否与折线交叉（用于笔画擦除的穿线判定）。
 fn segment_crosses_stroke(a: Point, b: Point, s: &Stroke) -> bool {
     for w in s.points.windows(2) {
@@ -1712,6 +1895,62 @@ mod tests {
         // 上限定为 8 分支：1 + 8×2
         let ids = s.insert_mindmap(Point::new(0.0, 0.0), 99, Rgba::BLACK, None);
         assert_eq!(ids.len(), 17);
+    }
+
+    #[test]
+    fn infer_table_grid_reads_rows_and_cols() {
+        let mut s = Scene::new();
+        let ids = s.insert_table(Rect::new(0.0, 0.0, 300.0, 200.0), 3, 4, Rgba::BLACK, 1.0);
+        let cells: Vec<(String, Rect)> = s
+            .current_page()
+            .elements
+            .iter()
+            .filter(|e| ids.iter().any(|i| i == e.id()))
+            .filter_map(|e| match &e.body {
+                ElementBody::Shape(sh) => Some((e.id().as_str().to_string(), sh.rect)),
+                _ => None,
+            })
+            .collect();
+        let g = infer_table_grid(&cells).expect("3×4 应当推断成表格");
+        assert_eq!(g.col_x.len(), 4, "应有 4 列");
+        assert_eq!(g.row_y.len(), 3, "应有 3 行");
+        assert!((g.cell_w - 75.0).abs() < 0.5, "格宽 300/4=75");
+        assert!((g.cell_h - 200.0 / 3.0).abs() < 0.5, "格高 200/3");
+    }
+
+    #[test]
+    fn infer_table_grid_rejects_scattered_shapes() {
+        // 三个互不对齐的矩形：聚类出的行列数乘不起来就等于格子数
+        let cells = vec![
+            ("a".to_string(), Rect::new(0.0, 0.0, 10.0, 10.0)),
+            ("b".to_string(), Rect::new(37.0, 91.0, 10.0, 10.0)),
+            ("c".to_string(), Rect::new(150.0, 4.0, 10.0, 10.0)),
+        ];
+        assert!(infer_table_grid(&cells).is_none(), "不是表格就该返回 None");
+    }
+
+    #[test]
+    fn table_add_and_remove_row() {
+        let mut s = Scene::new();
+        let ids = s.insert_table(Rect::new(0.0, 0.0, 400.0, 300.0), 2, 2, Rgba::BLACK, 1.0);
+        s.select(ids.iter().map(|i| i.as_str().to_string()).collect());
+
+        assert_eq!(s.add_table_row(), Some(6), "2×2 加一行应得 3×2");
+        assert_eq!(s.current_page().elements.len(), 6);
+        assert_eq!(s.remove_table_row(), Some(4), "再减一行应回 2×2");
+        assert_eq!(s.current_page().elements.len(), 4);
+        // 整批都在一次 with_page_change 里，所以撤销一步就该回到 4 格
+        assert!(s.undo());
+        assert_eq!(s.current_page().elements.len(), 4);
+    }
+
+    #[test]
+    fn table_wont_shrink_below_one_row() {
+        let mut s = Scene::new();
+        let ids = s.insert_table(Rect::new(0.0, 0.0, 200.0, 100.0), 1, 3, Rgba::BLACK, 1.0);
+        s.select(ids.iter().map(|i| i.as_str().to_string()).collect());
+        assert_eq!(s.remove_table_row(), None, "只剩一行时不该再减");
+        assert_eq!(s.remove_table_col(), Some(2), "3 列减到 2 列");
     }
 
     #[test]
