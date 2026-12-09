@@ -1464,13 +1464,11 @@ impl App {
             format!("{} → {}", sm.before_elements, st.elements),
         );
 
-        // 中间快照：撤销应当让元素变少，重做应当补回来
-        let get = |name: &str| {
-            sm.snap
-                .iter()
-                .find(|(n, _, _)| *n == name)
-                .map(|(_, _, e)| *e)
-        };
+        // 中间快照：撤销应当让元素变少，重做应当补回来。
+        // 先把快照拷成局部值再查——直接用闭包捕获 `sm` 会一直借住它，
+        // 后面 `sm.check(&mut sm)` 就报 E0502（第二次取快照时才暴露出来）。
+        let snap: Vec<(&'static str, usize, usize)> = sm.snap.clone();
+        let get = |name: &str| snap.iter().find(|(n, _, _)| *n == name).map(|(_, _, e)| *e);
         if let (Some(text), Some(undo), Some(redo)) = (get("文字"), get("撤销后"), get("重做后"))
         {
             sm.check(
