@@ -76,6 +76,10 @@ pub struct UiState {
 
     layout: CanvasLayout,
 
+    /// 上一帧各面板的实际矩形 `[x, y, w, h]`，供 GUI 自测诊断布局。
+    /// 只在 `--smoke` 时打印，正常运行不看它。
+    pub debug_rects: Vec<(&'static str, [f32; 4])>,
+
     /// 本机投屏信息（app 填）。
     pub host_info: HostInfo,
     /// 数据目录（app 填，设置窗口只读展示）。
@@ -125,6 +129,7 @@ impl UiState {
             applied: None,
             thumbnails: Vec::new(),
             layout: CanvasLayout::default(),
+            debug_rects: Vec::new(),
             host_info: HostInfo::default(),
             data_dir: None,
             mirror_open: false,
@@ -329,16 +334,24 @@ impl UiState {
         let present = params.present;
         let chrome = !present && !params.fullscreen;
         let placement = mirror::placement(width, &t);
+        self.debug_rects.clear();
+        self.debug_rects.push((
+            "screen",
+            [screen.min.x, screen.min.y, screen.width(), screen.height()],
+        ));
 
         // ---- 顶部标题栏 ----
         if chrome {
-            egui::TopBottomPanel::top("rn_topbar")
+            let wrap = egui::TopBottomPanel::top("rn_topbar")
                 .exact_height(t.topbar_h)
                 .resizable(false)
                 .frame(egui::Frame::NONE.fill(t.panel))
                 .show(ctx, |ui| {
                     topbar::show(ui, &t, params, &mut out);
                 });
+            let r = wrap.response.rect;
+            self.debug_rects
+                .push(("topbar", [r.min.x, r.min.y, r.width(), r.height()]));
         }
 
         // ---- 投屏面板（窄窗口自动改底部抽屉；先占位因此贴在窗口最右） ----
@@ -381,7 +394,6 @@ impl UiState {
                     pages::show(ui, &t, params, &mut out, self);
                 });
         }
-
         // ---- 底部工具栏 ----
         if chrome {
             egui::TopBottomPanel::bottom("rn_toolbar")

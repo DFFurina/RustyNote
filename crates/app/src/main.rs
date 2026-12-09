@@ -1382,6 +1382,12 @@ impl App {
                     ((isz.height as f64 / sf) as i32) - (area.y + area.h) as i32,
                     ((isz.width as f64 / sf) as i32) - (area.x + area.w) as i32
                 );
+                for (name, r) in self.ui.debug_rects.iter() {
+                    println!(
+                        "smoke: panel {name:<8} @({:.0}, {:.0}) {:.0}x{:.0}",
+                        r[0], r[1], r[2], r[3]
+                    );
+                }
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
