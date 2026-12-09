@@ -305,7 +305,7 @@ fn build_smoke_ops(scale: f64, area: rustynote_ui::CanvasLayout) -> Vec<Option<S
         mv(
             &mut ops,
             cx + t * area.w * 0.32,
-            cy + (t * 6.28).sin() * (area.h * 0.10),
+            cy + (t * std::f32::consts::TAU).sin() * (area.h * 0.10),
         );
     }
     up(&mut ops);
@@ -1413,7 +1413,7 @@ impl App {
 
         sm.check(
             "加页生效",
-            st.pages >= sm.before_pages + 1,
+            st.pages > sm.before_pages,
             format!("{} → {}", sm.before_pages, st.pages),
         );
 
