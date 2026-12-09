@@ -87,8 +87,6 @@ fn inner(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     sep(ui, t, h);
 
     // ---- 中：插入 ----
-    // 说明：图片这个标签暂时硬编码中文——i18n 的 TextKey/Extra 里还没有图片项，
-    // 等补齐后换成 key（切换语言时这一项目前不会跟着变）。
     if widgets::icon_btn(
         ui,
         t,
@@ -115,7 +113,17 @@ fn inner(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     {
         out.push(UiAction::SetTool(Tool::Shape));
     }
-    if widgets::icon_btn(ui, t, s, icons::tool_image, false, true, "图片 (Ctrl+I)").clicked() {
+    if widgets::icon_btn(
+        ui,
+        t,
+        s,
+        icons::tool_image,
+        false,
+        true,
+        &format!("{} (Ctrl+I)", Extra::Image.text(lang)),
+    )
+    .clicked()
+    {
         out.push(UiAction::ImportFile);
     }
 
