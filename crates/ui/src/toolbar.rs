@@ -5,7 +5,7 @@
 
 use egui::{Grid, Rect, RichText, Sense, Ui, Vec2};
 
-use rustynote_foundation::{BackgroundStyle, Palette, PenStyle, Rgba, ShapeKind, Tool};
+use rustynote_foundation::{BackgroundStyle, Palette, PenStyle, Rgba, ShapeKind, TextAlign, Tool};
 
 use crate::action::{UiAction, UiOutput};
 use crate::i18n::{background_label, shape_label, tool_label, tool_shortcut, Extra, TextKey};
@@ -102,6 +102,11 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
 
     separator(ui, t);
 
+    // ---- 中间：文字样式（字号档位 / B / I / U / 对齐）----
+    text_group(ui, t, p, out);
+
+    separator(ui, t);
+
     // ---- 右侧：层级 / 锁定 / 编组（作用于选区，无选中一律禁用）----
     layer_group(ui, t, p, out);
 
@@ -183,6 +188,145 @@ fn row(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSta
 }
 
 /// 层级 / 锁定 / 编组按钮组。全部作用于当前选区，无选中时禁用。
+/// 文字样式组：字号档位 -/+、B / I / U、三个对齐。
+///
+/// 这里**不禁用**：即使没选中文字，改的也是「下一次新建文字的默认样式」，
+/// 属于有效操作（`core::set_text_style` 会同时改掉选中的文字元素）。
+fn text_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
+    let lang = p.lang;
+    let bs = t.button * 0.86;
+
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::fmt_size_down,
+        false,
+        true,
+        Extra::FontDown.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::SetTextSize(next_font_size(p.text_size, -1)));
+    }
+    widgets::chip(ui, t, &format!("{:.0}", p.text_size), t.fg_dim);
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::fmt_size_up,
+        false,
+        true,
+        Extra::FontUp.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::SetTextSize(next_font_size(p.text_size, 1)));
+    }
+
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::fmt_bold,
+        p.text_bold,
+        true,
+        Extra::Bold.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::ToggleBold);
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::fmt_italic,
+        p.text_italic,
+        true,
+        Extra::Italic.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::ToggleItalic);
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::fmt_underline,
+        p.text_underline,
+        true,
+        Extra::Underline.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::ToggleUnderline);
+    }
+
+    let a = p.text_align;
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::align_left,
+        a == TextAlign::Left,
+        true,
+        Extra::AlignLeft.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::SetTextAlign(TextAlign::Left));
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::align_center,
+        a == TextAlign::Center,
+        true,
+        Extra::AlignCenter.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::SetTextAlign(TextAlign::Center));
+    }
+    if widgets::icon_btn(
+        ui,
+        t,
+        bs,
+        icons::align_right,
+        a == TextAlign::Right,
+        true,
+        Extra::AlignRight.text(lang),
+    )
+    .clicked()
+    {
+        out.push(UiAction::SetTextAlign(TextAlign::Right));
+    }
+}
+
+/// 字号按**档位**跳，不按 ±1：从 32 调到 96 用 ±1 要点 64 次。
+fn next_font_size(cur: f32, dir: i32) -> f32 {
+    const STEPS: [f32; 11] = [
+        12.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0, 80.0, 96.0, 128.0,
+    ];
+    if dir < 0 {
+        STEPS
+            .iter()
+            .rev()
+            .find(|&&s| s < cur - 0.5)
+            .copied()
+            .unwrap_or(STEPS[0])
+    } else {
+        STEPS
+            .iter()
+            .find(|&&s| s > cur + 0.5)
+            .copied()
+            .unwrap_or(STEPS[STEPS.len() - 1])
+    }
+}
+
 fn layer_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     let lang = p.lang;
     let bs = t.button * 0.86;

@@ -100,8 +100,13 @@ pub struct StatusInfo {
     pub points: usize,
     pub laser_active: bool,
     pub text_editing: bool,
+    /// 当前文字样式（UI 用它显示字号与 B/I/U/对齐的选中态）。
+    pub text_size: f32,
+    pub text_bold: bool,
+    pub text_italic: bool,
+    pub text_underline: bool,
+    pub text_align: rustynote_foundation::TextAlign,
 }
-
 /// 选区层级调整的四种步进。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZStep {
@@ -241,6 +246,11 @@ impl AppCore {
             points: s.points,
             laser_active: !self.laser.is_empty(),
             text_editing: matches!(self.session, Session::Text { .. }),
+            text_size: self.text_style.size,
+            text_bold: self.text_style.bold,
+            text_italic: self.text_style.italic,
+            text_underline: self.text_style.underline,
+            text_align: self.text_style.align,
         }
     }
 
@@ -342,6 +352,11 @@ impl AppCore {
                 self.shape_kind = k;
                 self.set_tool(Tool::Shape);
             }
+            A::SetTextSize(s) => self.set_text_style(|st| st.size = s.clamp(8.0, 400.0)),
+            A::ToggleBold => self.set_text_style(|st| st.bold = !st.bold),
+            A::ToggleItalic => self.set_text_style(|st| st.italic = !st.italic),
+            A::ToggleUnderline => self.set_text_style(|st| st.underline = !st.underline),
+            A::SetTextAlign(a) => self.set_text_style(|st| st.align = a),
             A::SetBackground(b) => {
                 self.bg_style = b;
                 let i = self.scene.page_idx();
@@ -567,6 +582,19 @@ impl AppCore {
             if self.pen.color.a < 0.99 || self.pen.width > 15.0 {
                 self.pen = PenStyle::default();
             }
+        }
+    }
+
+    /// 改文字样式。**两处都要改**：`self.text_style` 决定下一次新建文字的样式，
+    /// 选中的文字元素则是用户当下就盯着看的那些。只改前者会造成
+    /// 「选中一段字调了字号却没有任何变化」——这类「点了没反应」已经吃过一次亏。
+    ///
+    /// `scene::selection_text_mut` 内部走 `with_page_change`，所以改样式天然是
+    /// **一步撤销**。
+    fn set_text_style(&mut self, f: impl Fn(&mut TextStyle) + Copy) {
+        f(&mut self.text_style);
+        if self.scene.selection_text_mut(|t| f(&mut t.style)) {
+            self.after_doc_change();
         }
     }
 
@@ -1936,6 +1964,62 @@ mod tests {
         c.apply_one(UiAction::SetLangSwap);
         assert_ne!(c.lang, before, "语言应该真的切换");
         assert_eq!(c.cfg.lang, c.lang, "切换后的语言要写回配置");
+    }
+
+    #[test]
+    fn text_style_touches_default_and_selected_text() {
+        let mut c = core();
+        // 1) 没选中任何东西时也能改：这是「下一次新建文字」的样式
+        c.apply_one(UiAction::SetTextSize(96.0));
+        assert_eq!(c.text_style.size, 96.0);
+        assert_eq!(c.status().text_size, 96.0, "状态要回传给 UI 显示");
+
+        // 2) 选中一个已有文字元素后，动作必须落到**元素本身**
+        //    ——只改默认样式会让「选中一段字调了字号却没变化」。
+        c.paste_text("测试文字");
+        let id = c
+            .scene
+            .selection()
+            .ids()
+            .first()
+            .cloned()
+            .expect("paste_text 造出的文字应处于选中态");
+
+        c.scene.clear_selection();
+        c.apply_one(UiAction::ToggleBold);
+        let bold_without_selection = c
+            .scene
+            .current_page()
+            .elements
+            .iter()
+            .any(|e| matches!(&e.body, ElementBody::Text(t) if t.style.bold));
+        assert!(!bold_without_selection, "无选中时不该动已有元素");
+
+        c.scene.select(vec![id]);
+        c.apply_one(UiAction::ToggleBold);
+        c.apply_one(UiAction::SetTextAlign(
+            rustynote_foundation::TextAlign::Center,
+        ));
+        let (bold, centered) = c
+            .scene
+            .current_page()
+            .elements
+            .iter()
+            .find_map(|e| match &e.body {
+                ElementBody::Text(t) => Some((
+                    t.style.bold,
+                    t.style.align == rustynote_foundation::TextAlign::Center,
+                )),
+                _ => None,
+            })
+            .expect("应能找到那个文字元素");
+        assert!(bold, "选中后加粗应落到元素");
+        assert!(centered, "选中后居中对齐应落到元素");
+
+        // 3) 样式改动是一步撤销（selection_text_mut 内部走 with_page_change）
+        let n_before = c.scene.stats().elements;
+        assert!(c.scene.undo(), "改样式应可以被撤销");
+        assert_eq!(c.scene.stats().elements, n_before, "撤销不该改变元素数量");
     }
 
     #[test]

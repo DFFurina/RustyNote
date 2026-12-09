@@ -69,6 +69,12 @@ pub struct UiCtx<'a> {
     pub recorder: RecorderState,
     pub dirty: bool,
     pub file_name: Option<String>,
+    /// 当前文字样式（底部工具条显示字号与 B/I/U/对齐的选中态）。
+    pub text_size: f32,
+    pub text_bold: bool,
+    pub text_italic: bool,
+    pub text_underline: bool,
+    pub text_align: rustynote_foundation::TextAlign,
 }
 
 /// 本机投屏信息（app 填：设备名 / 局域网地址 / 信令端口）。

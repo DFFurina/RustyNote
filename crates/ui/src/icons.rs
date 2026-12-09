@@ -698,6 +698,85 @@ pub fn arrow_up(p: &Painter, r: Rect, c: Color32) {
 }
 
 // ---------------------------------------------------------------------------
+// 文字样式
+// ---------------------------------------------------------------------------
+
+/// 字母 A 的近似轮廓（三角两笔 + 中间横杠），用于字号图标。
+fn a_glyph(p: &Painter, r: Rect, c: Color32, x0: f32, x1: f32) {
+    let mid = (x0 + x1) / 2.0;
+    pline(p, r, &[(x0, 0.78), (mid, 0.22), (x1, 0.78)], 1.5, c);
+    seg(p, u(r, x0 + 0.05, 0.58), u(r, x1 - 0.05, 0.58), 1.3, c);
+}
+
+/// 字号变大：A + 加号。
+pub fn fmt_size_up(p: &Painter, r: Rect, c: Color32) {
+    a_glyph(p, r, c, 0.10, 0.54);
+    seg(p, u(r, 0.76, 0.36), u(r, 0.76, 0.72), 1.8, c);
+    seg(p, u(r, 0.58, 0.54), u(r, 0.94, 0.54), 1.8, c);
+}
+
+/// 字号变小：A + 减号。
+pub fn fmt_size_down(p: &Painter, r: Rect, c: Color32) {
+    a_glyph(p, r, c, 0.10, 0.54);
+    seg(p, u(r, 0.58, 0.54), u(r, 0.94, 0.54), 1.8, c);
+}
+
+/// 加粗：一支很粗的竖笔 + 上下基线。
+pub fn fmt_bold(p: &Painter, r: Rect, c: Color32) {
+    pfill(
+        p,
+        r,
+        &[(0.40, 0.20), (0.60, 0.20), (0.60, 0.80), (0.40, 0.80)],
+        c,
+    );
+    seg(p, u(r, 0.24, 0.20), u(r, 0.76, 0.20), 1.1, soft(c, 170));
+    seg(p, u(r, 0.24, 0.80), u(r, 0.76, 0.80), 1.1, soft(c, 170));
+}
+
+/// 斜体：斜竖笔 + 上下基线。
+pub fn fmt_italic(p: &Painter, r: Rect, c: Color32) {
+    seg(p, u(r, 0.42, 0.20), u(r, 0.58, 0.80), 1.8, c);
+    seg(p, u(r, 0.24, 0.20), u(r, 0.76, 0.20), 1.1, soft(c, 170));
+    seg(p, u(r, 0.24, 0.80), u(r, 0.76, 0.80), 1.1, soft(c, 170));
+}
+
+/// 下划线：U 形状 + 一条下划线。
+pub fn fmt_underline(p: &Painter, r: Rect, c: Color32) {
+    pline(p, r, &[(0.30, 0.24), (0.30, 0.54)], 1.5, c);
+    pline(p, r, &[(0.70, 0.24), (0.70, 0.54)], 1.5, c);
+    pline(p, r, &[(0.30, 0.54), (0.50, 0.66), (0.70, 0.54)], 1.5, c);
+    seg(p, u(r, 0.20, 0.84), u(r, 0.80, 0.84), 1.9, c);
+}
+
+/// 对齐：四条长短不一的横线，按对齐方向贴边。
+fn align_lines(p: &Painter, r: Rect, c: Color32, left: bool, right: bool) {
+    // (y, 长度)
+    let rows: [(f32, f32); 4] = [(0.22, 0.68), (0.42, 0.46), (0.62, 0.60), (0.82, 0.38)];
+    for (y, len) in rows {
+        let (x0, x1) = if left {
+            (0.16, 0.16 + len)
+        } else if right {
+            (1.0 - 0.16 - len, 1.0 - 0.16)
+        } else {
+            ((1.0 - len) / 2.0, (1.0 + len) / 2.0)
+        };
+        seg(p, u(r, x0, y), u(r, x1, y), 1.5, c);
+    }
+}
+
+pub fn align_left(p: &Painter, r: Rect, c: Color32) {
+    align_lines(p, r, c, true, false);
+}
+
+pub fn align_center(p: &Painter, r: Rect, c: Color32) {
+    align_lines(p, r, c, false, false);
+}
+
+pub fn align_right(p: &Painter, r: Rect, c: Color32) {
+    align_lines(p, r, c, false, true);
+}
+
+// ---------------------------------------------------------------------------
 // 层级 / 锁定 / 编组
 // ---------------------------------------------------------------------------
 

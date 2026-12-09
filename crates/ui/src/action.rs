@@ -1,7 +1,7 @@
 //! 界面输出：本帧产生的动作。
 
 use crate::i18n::Lang;
-use rustynote_foundation::{BackgroundStyle, QualityPreset, Rgba, ShapeKind, Tool};
+use rustynote_foundation::{BackgroundStyle, QualityPreset, Rgba, ShapeKind, TextAlign, Tool};
 
 /// 界面产生的动作，app 层据此执行。
 #[derive(Debug, Clone, PartialEq)]
@@ -10,6 +10,13 @@ pub enum UiAction {
     SetPenColor(Rgba),
     SetPenWidth(f32),
     SetShape(ShapeKind),
+    /// 文字样式。改的是 `core.text_style`（下一次新建文字的样式）**并且**会
+    /// 同步改掉选中的文字元素——只改前者会让「选中一段字调字号却没变化」。
+    SetTextSize(f32),
+    ToggleBold,
+    ToggleItalic,
+    ToggleUnderline,
+    SetTextAlign(TextAlign),
     SetBackground(BackgroundStyle),
     SetPageBackground(Rgba),
     Undo,

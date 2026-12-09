@@ -62,6 +62,14 @@ fn extra_text_bilingual_and_quality_labels() {
         Extra::Image,
         Extra::Table,
         Extra::MindMap,
+        Extra::FontUp,
+        Extra::FontDown,
+        Extra::Bold,
+        Extra::Italic,
+        Extra::Underline,
+        Extra::AlignLeft,
+        Extra::AlignCenter,
+        Extra::AlignRight,
         // 工具栏层级 / 锁定 / 编组用的，2026-12 新增
         Extra::BringToFront,
         Extra::SendToBack,
@@ -459,6 +467,11 @@ fn ctx_for<'a>(devices: &'a [rustynote_cast::DeviceInfo]) -> crate::UiCtx<'a> {
         },
         dirty: true,
         file_name: Some("demo.rynote".to_string()),
+        text_size: 32.0,
+        text_bold: false,
+        text_italic: false,
+        text_underline: false,
+        text_align: rustynote_foundation::TextAlign::Left,
     }
 }
 

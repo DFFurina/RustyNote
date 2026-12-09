@@ -1650,6 +1650,11 @@ fn build_ui_ctx<'a>(
         },
         dirty: status.dirty,
         file_name: status.file_name.clone(),
+        text_size: status.text_size,
+        text_bold: status.text_bold,
+        text_italic: status.text_italic,
+        text_underline: status.text_underline,
+        text_align: status.text_align,
     }
 }
 
