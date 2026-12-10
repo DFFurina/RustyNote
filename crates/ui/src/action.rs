@@ -107,6 +107,8 @@ pub enum UiAction {
     OpenRecent(usize),
     /// 启动时是否恢复上次课件（设置面板的开关）。
     SetRestoreLast(bool),
+    /// 克隆当前选区（带一点偏移，不叠在原处）。
+    Clone,
     ToggleBackground,
     ImportImage,
     Screenshot,

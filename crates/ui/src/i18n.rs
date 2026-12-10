@@ -431,6 +431,8 @@ pub enum Extra {
     StartOnBoot,
     /// 设置面板：启动时恢复上次课件。
     RestoreLast,
+    /// 更多菜单：克隆选区。
+    Clone,
     Custom,
     Width,
     CancelExport,
@@ -531,6 +533,7 @@ impl Extra {
             Extra::Shortcuts => "快捷键",
             Extra::StartOnBoot => "开机启动",
             Extra::RestoreLast => "启动时恢复上次课件",
+            Extra::Clone => "克隆一份",
             Extra::Custom => "自定义",
             Extra::Width => "线宽",
             Extra::CancelExport => "取消导出",
@@ -620,6 +623,7 @@ impl Extra {
             Extra::Shortcuts => "Shortcuts",
             Extra::StartOnBoot => "Start on boot",
             Extra::RestoreLast => "Reopen last deck at startup",
+            Extra::Clone => "Duplicate",
             Extra::Custom => "Custom",
             Extra::Width => "Width",
             Extra::CancelExport => "Cancel export",

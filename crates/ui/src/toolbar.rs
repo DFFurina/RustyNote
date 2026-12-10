@@ -584,6 +584,9 @@ fn layer_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     {
         out.push(UiAction::UngroupSelection);
     }
+    if menu_item_w(ui, t, Extra::Clone.text(lang), "", out, UiAction::Clone) {
+        close = true;
+    }
 }
 
 /// 自绘图标按钮（本文件内部用的薄封装，省得每处都写 7 个参数）。

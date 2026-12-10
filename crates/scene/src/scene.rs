@@ -402,6 +402,55 @@ impl Scene {
     }
 
     /// 复制当前页。
+    /// 克隆选区，新元素整体偏移 `d`。
+    ///
+    /// **偏移是必须的**：新元素叠在原处的话，用户看不出「复制成功了」。
+    /// 新元素要**重新生成 id**——和 `duplicate_page` 同一个理由，
+    /// 否则撤销和后续的增量同步会撞车。
+    ///
+    /// z 也从页面的下一个可用值往后排，保证克隆体在最上层。
+    pub fn clone_selection(&mut self, d: Point) -> Option<Vec<Id>> {
+        let ids: Vec<String> = self.selection.ids().to_vec();
+        if ids.is_empty() {
+            return None;
+        }
+        let src: Vec<Element> = self
+            .current_page()
+            .elements
+            .iter()
+            .filter(|e| ids.iter().any(|i| i == e.id().as_str()))
+            .cloned()
+            .collect();
+        if src.is_empty() {
+            return None;
+        }
+
+        let mut z = self.current_page().next_z();
+        let mut new_ids: Vec<Id> = Vec::with_capacity(src.len());
+        let fresh: Vec<Element> = src
+            .into_iter()
+            .map(|mut e| {
+                e.meta.id = Id::new();
+                e.meta.z = z;
+                z += 1;
+                e.translate(d);
+                new_ids.push(e.meta.id.clone());
+                e
+            })
+            .collect();
+
+        // 交给 with_page_change：它自己按 ID 求差，不用调用者报告改了什么。
+        self.with_page_change(|page, _b| {
+            for e in fresh {
+                page.elements.push(e);
+            }
+        });
+        let sel: Vec<String> = new_ids.iter().map(|i| i.as_str().to_string()).collect();
+        self.select(sel);
+        self.touch();
+        Some(new_ids)
+    }
+
     pub fn duplicate_page(&mut self, i: usize) -> Option<usize> {
         if i >= self.deck.pages.len() {
             return None;
@@ -2010,6 +2059,44 @@ mod tests {
             1.0,
         );
         assert_eq!(ids.len(), 400, "上限定为 20×20");
+    }
+
+    #[test]
+    fn clone_selection_makes_new_ids_and_offsets() {
+        use crate::scene::Scene;
+        let mut s = Scene::new();
+        s.clear_selection();
+        let id = s.add_shape(
+            ShapeKind::Rect,
+            Rect::new(100.0, 100.0, 40.0, 40.0),
+            rustynote_foundation::Rgba::BLACK,
+            2.0,
+            None,
+        );
+        s.select(vec![id.as_str().to_string()]);
+        let before = s.current_page().elements.len();
+
+        let d = Point::new(16.0, 16.0);
+        let new_ids = s.clone_selection(d).expect("应当克隆成功");
+        assert_eq!(new_ids.len(), 1);
+        assert_ne!(new_ids[0], id, "克隆体必须是新 id，否则撤销会撞车");
+        assert_eq!(s.current_page().elements.len(), before + 1);
+
+        // 偏移生效：克隆体的边界应当整体挪了 d
+        let sel = s.selection_bounds().expect("克隆后被选中，应能取到边界");
+        assert!(
+            (sel.x - (100.0 + 16.0)).abs() < 0.01 && (sel.y - (100.0 + 16.0)).abs() < 0.01,
+            "克隆体应偏移 (16,16)，实际 {:?}",
+            (sel.x, sel.y)
+        );
+    }
+
+    #[test]
+    fn clone_selection_is_none_without_selection() {
+        use crate::scene::Scene;
+        let mut s = Scene::new();
+        s.clear_selection();
+        assert!(s.clone_selection(Point::new(8.0, 8.0)).is_none());
     }
 
     #[test]

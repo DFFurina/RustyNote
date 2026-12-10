@@ -580,6 +580,14 @@ impl AppCore {
                     self.toast(format!("设置没保存：{e}"));
                 }
             }
+            A::Clone => {
+                // 偏移 16 页面单位：够看出是两个元素，又不会跑到页面外面。
+                let d = rustynote_foundation::Point::new(16.0, 16.0);
+                if self.scene.clone_selection(d).is_none() {
+                    self.toast("先选中要克隆的元素");
+                }
+                self.cmds.push(AppCmd::Redraw);
+            }
             A::Copy => self.copy_selection(),
             A::Cut => {
                 self.copy_selection();
