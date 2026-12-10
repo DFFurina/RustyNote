@@ -3,7 +3,44 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test52）：`DisplayToolBar` 的**权威按钮清单** —— 不用 XAML 也不用截图
+## 这一版（test53）：CEF 运行时的目录规则 —— **未确定表 13 条结 12 条**
+
+### 原判
+
+07 第 13 条：「ENMirror（CEF 运行时）的下载 URL 与本地安装目录」未定，建议**首次投屏时抓网络请求**，或**在真实安装环境搜索 `libcef.dll`**。理由是「`Main\*.dll` 清单无 CefSharp；全树无 `libcef.dll`」。
+
+### 全树找不到，是因为它**根本不随安装包分发**
+
+**CEF 是云端依赖资源** —— `OnlineResourceConfiguration` 里列得清清楚楚（与 `FFmpeg` / `RTC` / `MicroClass` / `HybridLive` 并列）：
+
+```csharp
+internal string Cef => CheckEmptyString(GetString("Cef"), "CefSharpCoreV101PM");
+```
+
+**资源键名 `CefSharpCoreV101PM`** 说明：用的是 **CefSharp**（与 `03` 的判断一致）、内核是 **CEF 101**。
+
+### 目录规则
+
+```csharp
+GetVersionInstallDir(key, ver) => Path.Combine(GetPath(key), $"{key}_{ver}");
+RealFolder(key)                => Path.Combine(EN.Path.AppdataDependencyFolder, key);
+```
+
+**合起来**：`…AppdataDependencyFolder\CefSharpCoreV101PM\CefSharpCoreV101PM_<版本>\`
+
+**这与 07 早先的观察吻合**（`$APPDATA\Seewo\EasiNote5\Dependencies\*.zip`）—— **两条独立线索对上。**
+
+### 半边仍差，但性质说清了
+
+**下载 URL 由服务端 `ResourceDownloadInfo` 下发**，客户端配置里没有。
+
+**这不是"没查到"，而是"查清了它不在客户端"** —— 前者要继续挖，后者是结论。
+
+### 进度：13 条 → 已结 12 条
+
+只剩一条：**内容 XML 的 schema**（需要真实课件样本）—— 那一条是**真正**需要外部样本的。
+
+## 上一版（test52）：`DisplayToolBar` 的权威按钮清单
 
 原判（07 第 8 条）说这需要**对照 XAML（未被反编译）或截图标注**。**不必** —— 本地化表里就有全部键。
 
