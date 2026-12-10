@@ -50,12 +50,33 @@
 | 回了滚 `bench-cast` 第一次 | 因为**在猜 API**（`available()` 不存在、`test_pattern` 返回类型搞错）|
 | `prevent_sleep` 接线那次 CI 红 | 同轮内先接线、后修 clippy 的顺序问题 |
 | 覆盖率数字漂移 | 改了正文某条状态、忘了改合计（**新挂的检查立刻抓到了**）|
+| **`prevent_sleep` 的字段插错结构体** | `CastBridge` 和 `CastSnapshot` **都有 `state`**，我的锚点两边都能匹配 |
+| **`bench-cast` 用模块级函数当关联函数** | `capture.rs:150` 的 `pub fn test_pattern` 在 **`impl` 块之后** —— 我看到了签名，没看它属于哪 |
+| **`bench-cast` 调 trait 方法没导入 trait** | `VideoEncoder::encode` 必须在作用域内 |
+| **`bad()` 是 `u64` 而我拿 `u32` 比** | 上一轮才专门查过它的返回类型 —— **查过 ≠ 写比较时用上了** |
+| **一条测试断言测错了场景** | 在"洪泛 114 个包后的中间态"上验证另一个性质 |
+| **第一次 `bench-cast` 直接回滚重做** | 因为**在猜 API**（`available()` 不存在、`test_pattern` 返回类型搞错）|
+| **两次用 `Set-Content -Encoding UTF8` 写坏中文文件** | 后者与 Rust 无关：**这个仓库里写文件一律用 Python** |
 
 **"结果与直觉冲突时停下来核实"** 这条经验现在的执行方式是：**先 grep 签名，再写代码**。
 
+**但这一段的错说明"看签名"还不够** —— 它们属于同一类：**局部看对了、整体看漏了**。
+
+| 我"看了"的 | 我"没看"的 |
+| --- | --- |
+| 签名 | 它属于哪个 `impl` |
+| `capture.rs:150` 有它 | 它在 `impl` 之后，是模块级函数 |
+| `encode` 在 trait 里 | trait 必须在作用域内 |
+| 返回类型是 `u64` | 写比较时有没有用上它 |
+
+**根因**：这个项目**不本地编译**，而我把"读过一眼"当成了"核对过"。
+**已沉淀**：`CONTRIBUTING.md` 的「本仓库的坑」七条（每条带**怎么防**），
+其中第 1 条配了自动检查 `tools/check_cast_symbols.py`。
+还有一条最实际的：**`cargo fmt --check` 绿 ≠ 能编译**（它只解析语法）。
+
 ---
 
-## 四、CI 护栏（八项，全部可重跑）
+## 四、CI 护栏（九项，全部可重跑）
 
 | 脚本 | 拦什么 |
 | --- | --- |
@@ -67,6 +88,7 @@
 | `audit_doc_paths.py` / `verify_coverage.py` | 文档路径 / 文档反证 |
 | `audit_platform_parity.py` | 三平台接口对等 |
 | **`check_coverage_numbers.py`** | **文档里的覆盖率数字必须与脚本一致** |
+| **`check_cast_symbols.py`** | **CLI 用到的 cast 符号是否有可见路径**（含 trait 需导入）|
 
 **其中一条判断值得单说**：`audit_unbounded.py` **故意不挂 CI** —— 它会把有 TTL 的表也判成候选（假阳性不低），挂上去会天天红然后被忽略。**这类检查的价值在"逼人逐个看"，不在自动判定。**
 

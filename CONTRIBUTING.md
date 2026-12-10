@@ -106,6 +106,23 @@ assert!(r.bad() < (rounds / 2) as u64); // ✅
 
 ---
 
+### 7. 写文件一律用 Python / 编辑器，**不要用 PowerShell 的 `Set-Content`**
+
+这条与 Rust 无关，但代价一样大：**`Set-Content -Encoding UTF8` 会损坏本仓库的中文文件。**
+
+我在同一个命令上栽了**两次** —— 第二次让 `docs/STATUS.md` 出现 149 例 mojibake
+（`check_encoding.py` 报出来的）。
+
+```powershell
+Set-Content $f -Value $c -Encoding UTF8      # ❌ 中文会被写坏
+```
+
+**怎么防**：改文件用 Python（`pathlib.write_text(..., encoding="utf-8")`）或编辑器工具；
+改完**跑一次 `python tools/check_encoding.py`** —— 它是这条坑的自动检查。
+
+同类地，这个仓库里**脚本一律写成 `.py` 文件再跑**，不要用 `python -c "…"` /
+`python - <<EOF`（PowerShell 会把引号与 heredoc 吃掉，我在这上面也栽过几次）。
+
 ## PR 描述模板
 
 ```markdown
