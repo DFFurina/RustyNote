@@ -3,7 +3,38 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test51）：`.enb` vs `.enbx` 的**精确差异**，与用户库的位置规则
+## 这一版（test52）：`DisplayToolBar` 的**权威按钮清单** —— 不用 XAML 也不用截图
+
+原判（07 第 8 条）说这需要**对照 XAML（未被反编译）或截图标注**。**不必** —— 本地化表里就有全部键。
+
+**`Lang.DisplayToolBar.*` 共 92 个键 = 82 个按钮标识 + 10 个嵌套键。**
+
+嵌套键里两条特别值得看：
+
+- **`ErrorTips.InkShapePenRecognizerFailed`** —— **原软件确实有「智能笔识别失败」提示**，而这正是 RustyNote 缺的那条
+- **`PenName.{FountainPen, GesturePen, HighlightPen, LaserPen, MagicPen, ShapePen, SoftPen, TextRecognitionPen, WritingBrush}`** —— 9 种笔
+
+### 顺带回填了 02 里三处「未确定」
+
+| 02 原判 | 现在 |
+| --- | --- |
+| 「`KeleMath` / `Myou` / `Zhuoyue` / `EasiClass` 对应什么」 | **前三个都是按钮标识**；`Myou` **不在**这个键族 |
+| 「`DisplayToolBar.Debug` 是否只在调试构建」 | **`Debug` 在正式本地化表里** |
+| §1 图表「未确定」 | `DisplayToolBar` 下**没有** `Chart` 键，与 `Lang.Chart` 是两套键 |
+
+### 写进 `02-功能矩阵.md` §12（新增整节）
+
+82 项完整清单 + 对照 `09` 未实现清单的缺口映射（尺规三角板、`Magnifier`、`Timer`、汉字/拼音卡、英语三件套、`ClassicalWork`、`ChemicalFormula`、`SplitScreen(Ex)`、`NoBook` 实验室、学科视频、作业三件套、`QrShare`/`Share`、`FindNewUsb`、`FourSidesInfraredBlackboard`、`CareClassRemark`）。
+
+### 这份清单的价值在于它是**权威的**
+
+不是从截图数的，而是**原软件自己的本地化键**。而且它是**独立于** `09` 里那份"108 项工具栏"的**第二个来源**（那份是从反编译类名数的）—— 两条来源可以互相交叉验证。
+
+### 进度：13 条 → 已结 11 条
+
+剩 2 条（CEFMirror 的 CEF 路径需运行期、内容 XML 的 schema 需真实课件样本）—— **确实需要外部条件**。
+
+## 上一版（test51）：`.enb` vs `.enbx` 的精确差异
 
 ### `.enb` 与 `.enbx` 到底差在哪
 
