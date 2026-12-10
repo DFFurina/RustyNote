@@ -44,6 +44,11 @@ jobs:
       - name: 派发覆盖（UiOutput）
         run: python tools/audit_uioutput.py
 
+      # 入口侧：画了按钮但点了什么都不做。上面几个查的是「出口」（action 有没有人处理），
+      # 这一个查「入口」——两端都守住，按钮才不会变成死键。
+      - name: 按钮入口（空 click 处理块）
+        run: python tools/audit_click_handlers.py
+
       # 09 文档里判"未实现"的关键词，从 0 命中变成有命中 → 文档该重核
       - name: 文档反证（09 的未实现判定）
         run: python tools/verify_coverage.py
