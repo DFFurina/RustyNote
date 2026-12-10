@@ -2450,6 +2450,48 @@ mod tests {
         );
     }
 
+    // ---- 这两个功能刻意**没有**测试，原因写在这里，免得以后有人以为是漏了：
+    //
+    // * `UiAction::SetStartOnBoot` 会调 `platform::set_autostart`，那是改真实的
+    //   注册表 / LaunchAgent。测试去动用户机器的系统状态，比没有测试更糟。
+    // * `UiAction::SetRestoreLast` 会调 `cfg.save()`，落到 `app_config_file()`，
+    //   也就是**用户的真实配置**。同理。
+    //
+    // 两者的逻辑都很短（改一个值 + 一次落盘），真正需要人盯的是「UI 有没有入口」，
+    // 而那属于界面问题，靠 GUI 自测与人工看一眼更合适。
+
+    #[test]
+    fn open_data_dir_requests_a_system_open() {
+        let mut c = core();
+        c.apply_one(UiAction::OpenDataDir);
+        let cmds = std::mem::take(&mut c.cmds);
+        // 原来这里只 copy_text(路径)，让用户自己去文件管理器粘贴。
+        // 现在应真的发出「打开路径」命令——落到 platform 的 open_in_file_manager。
+        assert!(
+            matches!(cmds.as_slice(), [AppCmd::OpenPath(_)]),
+            "「打开数据目录」应发出打开命令，实际 {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn insert_cast_frame_without_a_frame_toasts() {
+        let mut c = core();
+        // 没收到任何帧时不能静默：用户按了按钮，得知道为什么没反应
+        c.apply_one(UiAction::InsertCastFrame);
+        assert!(
+            c.toast.is_some(),
+            "没有投屏帧时应给出提示，而不是按了没反应"
+        );
+        // 也不该往白板上插任何东西
+        let n = c.scene.current_page().elements.len();
+        c.apply_one(UiAction::InsertCastFrame);
+        assert_eq!(
+            c.scene.current_page().elements.len(),
+            n,
+            "没有帧时不该插入元素"
+        );
+    }
+
     #[test]
     fn remote_key_becomes_board_action() {
         let mut c = core();
