@@ -35,6 +35,77 @@ fix: 修正媒体分片乱序重组的完成判定
 - 影响 crates/cast，协议未变（FragHdr 17 字节布局不动）
 ```
 
+
+## 本仓库的坑（改代码前先看）
+
+**这一节的每一条都真的发生过**，而且都属于同一类：**局部看对了、整体看漏了**。
+
+### 1. `Enum::fn` 之前，先确认它真是关联函数
+
+`capture.rs` 里的 `pub fn test_pattern` 出现在 `impl CaptureSource` 块**之后** ——
+它是**模块级函数**，不是 `CaptureSource` 的关联函数，所以
+
+```rust
+CaptureSource::test_pattern(..)              // ❌ 编译不过
+rustynote_cast::capture::test_pattern(..)    // ✅
+```
+
+**怎么防**：看到 `pub fn` 不等于"它挂在某个类型上"。**往上找最近的 `impl`，看中间有没有 `}` 把它结束了。**
+自动化检查：`tools/check_cast_symbols.py`（已挂 CI，针对 CLI）。
+
+### 2. 调 trait 方法要先 `use` 那个 trait
+
+`VideoEncoder::encode` / `name` 是 **trait 方法**，trait 不在作用域内就报
+`no method named encode found`。
+
+```rust
+use rustynote_cast::VideoEncoder;   // ← 少了这行，.encode() 就找不到
+```
+
+### 3. 写 `assert!` 比较之前，核对**两边**的类型
+
+`Reassembler::bad()` 返回 **`u64`**，而 `rounds` 是 **`u32`**：
+
+```rust
+assert!(r.bad() < rounds / 2);          // ❌ E0308
+assert!(r.bad() < (rounds / 2) as u64); // ✅
+```
+
+**先查过返回类型，不等于写比较时用上了它。**
+
+### 4. 加结构体字段之前，确认是**哪个** `impl` / 哪个 struct
+
+`CastBridge` 和 `CastSnapshot` **都有 `state` 字段**，所以锚点 `Self { state: … }`
+两边都能匹配 —— 于是字段加到了 `CastSnapshot` 上，而 `CastBridge::new` 里缺了它。
+
+**怎么防**：插字段时用**该结构体独有**的那一行作锚点（例如 `CastBridge::new` 里的
+`stream_rec: crate::recorder::Recorder::new(),`），不要用两个结构体都有的字段名。
+
+### 5. **`cargo fmt --check` 绿 ≠ 能编译**
+
+它只**解析语法**（格式），**抓不到类型错误**。所以：
+
+| 本地能验证 | 抓不到 |
+| --- | --- |
+| `cargo fmt --all -- --check` —— 格式 + 语法 | 类型、trait 方法、字段名、借用检查 |
+
+**本仓库的规矩是编译与测试都在 CI 上跑**，所以「本地全绿」离「能编译」还有一段；
+**改动涉及的每个符号，都要逐个核对它的定义位置与类型**，而不是靠 fmt 通过来安心。
+
+### 6. 测试的断言，要测它**真正构造出来**的场景
+
+有一条断言是这么写的：先洪泛 114 个新 `frame_id`（每个只发 `idx=0`），
+再补发 `frame_id=0` 的 `idx=1..3`，然后断言"能拼出一帧"。
+
+**问题**：洪泛阶段 `frame_id=0` 只发过 `idx=0`。若那片在此期间被丢掉，
+补发 1/2/3 只能让 `have` 到 3 —— **永远凑不齐 `total=4`**，而失败原因与
+"上限是否饿死老帧"**毫无关系**。
+
+**怎么防**：**一个断言只依赖一个前提**。要验证 A 性质，就用一个只为 A 构造的干净状态，
+不要在"跑了 114 步之后的中间态"上验证它。
+
+---
+
 ## PR 描述模板
 
 ```markdown
