@@ -402,7 +402,12 @@ fn loopback_pin_reject_then_accept_and_stream() {
             .start_mirror(CaptureSource::PrimaryDisplay, q)
             .expect("开始投屏");
 
-        let frame = wait_event(&host_ev, Duration::from_secs(20), &mut log, |e| {
+        // 30s 而不是 20s：这个测试在共享 CI runner 上偶发超时（实测过一次
+        // `windows-latest` 失败、重跑即绿）。等待的是「编码 → 分片 → 网络 →
+        // 组帧 → 解码」整条链，而 runner 上既有软件编码又有网络抖动。
+        // 与其让它偶尔红一次，不如把余量给足——它要证的是**链路通**，
+        // 不是**链路快**（性能另有 --bench-* 与 stats 断言）。
+        let frame = wait_event(&host_ev, Duration::from_secs(30), &mut log, |e| {
             e.is_frame()
         });
         match frame {
