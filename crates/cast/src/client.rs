@@ -22,7 +22,7 @@ use crate::err::CastError;
 use crate::event::{CastEvent, EventBus};
 use crate::frag::{split_frame, FLAG_H264, FLAG_INTRA, FLAG_KEYFRAME};
 use crate::net;
-use crate::quality::{QualityGovernor, Sample, DEFAULT_UP_NEED};
+use crate::quality::{QualityGovernor, DEFAULT_UP_NEED};
 use crate::wire::Wire;
 
 /// 发送端配置。
@@ -529,12 +529,11 @@ fn stream_loop(inner: Arc<ClientInner>, src: CaptureSource, sock: UdpSocket, run
                 latency_ms_est: latency,
                 quality: Some(q.preset),
             };
-            let sample = Sample {
-                latency_ms: latency,
-                loss_permille: 0,
-                encode_us: report.encode_us_avg,
-                fps: q.fps,
-            };
+            // 统一走 `sample_from_report`（它与 host 侧那处共用一套算法）。
+            // 早先这里手写字段、丢包率写死 0，于是 `observe` 里
+            // `loss_permille > BAD_LOSS_PERMILLE` 永不成立 —— 文档说的
+            // 「延迟/丢包/编码耗时三路样本」实际只有两路在工作。
+            let sample = crate::quality::sample_from_report(&report);
             if let Some(np) = gov.observe(sample) {
                 *inner.quality.write() = np;
             }

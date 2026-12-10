@@ -24,7 +24,7 @@ use crate::err::CastError;
 use crate::event::{CastEvent, DecodedFrame, EventBus};
 use crate::frag::{Reassembler, MAX_FRAME_BYTES};
 use crate::net;
-use crate::quality::{QualityGovernor, Sample};
+use crate::quality::QualityGovernor;
 use crate::wire::Wire;
 
 /// 接收端配置。
@@ -609,12 +609,9 @@ fn handle_incoming(inner: &Arc<HostInner>, dev_id: &str, m: MessageBase) -> bool
                     let mut s = inner.sessions.write();
                     if let Some(sess) = s.get_mut(dev_id) {
                         sess.stats = st;
-                        let sample = Sample {
-                            latency_ms: st.latency_ms_est,
-                            loss_permille: 0,
-                            encode_us: st.encode_us_avg,
-                            fps: 0,
-                        };
+                        // 统一走 `sample_from_report`：早先这里也是手写字段，
+                        // 于是「丢包率」在两个构造点各写死一次 0，改一个漏一个。
+                        let sample = crate::quality::sample_from_report(&st);
                         new_q = sess.gov.observe(sample).map(|p| p.preset);
                         if let Some(p) = new_q {
                             sess.quality = p.profile();

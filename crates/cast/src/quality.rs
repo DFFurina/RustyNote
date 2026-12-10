@@ -14,6 +14,10 @@ pub struct Sample {
     /// 编码耗时（微秒）。
     pub encode_us: u32,
     /// 实际帧率。
+    ///
+    /// **注意：`observe` 目前不使用它** —— 判据只有延迟 / 丢包 / 编码耗时。
+    /// 保留是因为 `client.rs` 能填进真值（`q.fps`），将来若加「帧率过低也降档」
+    /// 的规则时用得上。**别以为它在参与判定。**
     pub fps: u32,
 }
 
@@ -32,10 +36,22 @@ pub const DEFAULT_UP_NEED: u32 = 6;
 
 /// 由统计上报构造样本。
 pub fn sample_from_report(r: &StatsReport) -> Sample {
+    // 丢包率由 `frames_sent` / `frames_dropped` 算出 —— 早先这里写死 0，
+    // 于是 `BAD_LOSS_PERMILLE` / `GOOD_LOSS_PERMILLE` 两个阈值永远不生效。
+    let total = r.frames_sent + r.frames_dropped;
+    let loss_permille = if total == 0 {
+        0
+    } else {
+        (r.frames_dropped.saturating_mul(1000) / total) as u32
+    };
     Sample {
         latency_ms: r.latency_ms_est,
-        loss_permille: 0,
+        loss_permille,
         encode_us: r.encode_us_avg,
+        // `StatsReport` 里没有帧率字段，这里给 0。
+        // 另外注意：**`observe` 目前不使用 `fps`**（判据只有延迟/丢包/编码耗时），
+        // 这个字段留着是因为 `client.rs` 能填进真值、将来若加「帧率过低也降档」
+        // 的规则时用得上 —— 但**现在它不参与任何判定**，别以为它在起作用。
         fps: 0,
     }
 }
