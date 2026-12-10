@@ -313,7 +313,25 @@ CPU             8 核
 | `map` / `page_version` | `app/src/thumbs.rs` | 每页一条 |
 | `lines` | `app/src/main.rs` | 命令行参数，量级为个位数 |
 
-**结论：内存耗尽这一类，除 `frag::slots` 外没有第二处。**
+**结论（2026-12 更正）：原来的结论是「除 `frag::slots` 外没有第二处」——**
+**那句话已经被推翻。**
+
+`media_loop`（`host.rs:709-710`）里还有两张**按源地址建、从不删除**的表：
+
+```rust
+let mut reasm: HashMap<SocketAddr, Reassembler> = HashMap::new();
+let mut decs: HashMap<SocketAddr, (IntraDecoder, Option<H264Dec>)> = HashMap::new();
+```
+
+而媒体走 **UDP、源地址可伪造**。**已修**：加 `MAX_PEERS = 8`，新源到来且已满时整体
+清空重建（两者都无状态，清空只丢正在拼的那一帧）。
+
+**为什么上一版的审计没抓到 —— 这是方法缺陷，不是漏看**：
+`audit_unbounded.py` 用 `Field = re.compile(r"^\s*...(\w+)\s*:\s*(HashMap|Vec|...)")`
+**只扫结构体字段**，而 `reasm` / `decs` 是 `media_loop` 的**局部变量**，它看不见。
+
+**所以那张表的"结论"要降级**：它证明的是"**结构体字段里没有第二处**"，
+**不是**"整个 crate 里没有第二处"。
 
 ### 关于这次审计的脚本：**没挂进 CI，因为它的判定不够可靠**
 
