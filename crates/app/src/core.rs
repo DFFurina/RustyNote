@@ -2493,6 +2493,94 @@ mod tests {
     }
 
     #[test]
+    fn table_actions_reach_the_scene() {
+        let mut c = core();
+        // 先插入一张表格并全选（insert_table 会自己全选）
+        c.apply_one(UiAction::InsertTable(3, 3));
+        let _ = std::mem::take(&mut c.cmds);
+        let n0 = c.scene.current_page().elements.len();
+        assert!(n0 >= 9, "3x3 表格应有 9 个格子，实际 {n0}");
+
+        // 加一行：内核有测试（scene.rs 的 table_add_and_remove_row），
+        // 但「按钮通不通」是另一回事——这一层以前没测过。
+        c.toast = None;
+        c.apply_one(UiAction::AddTableRow);
+        let n1 = c.scene.current_page().elements.len();
+        assert!(n1 > n0, "AddTableRow 应真的加行：{n0} → {n1}");
+        assert!(c.toast.is_some(), "接线层应报出结果（成功或失败都要说）");
+
+        // 加一列
+        c.apply_one(UiAction::AddTableCol);
+        let n2 = c.scene.current_page().elements.len();
+        assert!(n2 > n1, "AddTableCol 应真的加列：{n1} → {n2}");
+
+        // 减回去
+        c.apply_one(UiAction::RemoveTableCol);
+        let n3 = c.scene.current_page().elements.len();
+        assert!(n3 < n2, "RemoveTableCol 应真的减列：{n2} → {n3}");
+    }
+
+    #[test]
+    fn flip_vertical_toasts_when_selection_is_not_an_image() {
+        let mut c = core();
+        // 没有选中图片时不能说「翻了」——要么翻成功，要么说明只对图片有效
+        c.apply_one(UiAction::FlipVertical);
+        let toast = c.toast.clone().unwrap_or_default();
+        assert!(
+            !toast.is_empty(),
+            "翻转失败时应有提示，而不是静默什么都不做"
+        );
+    }
+
+    #[test]
+    fn open_recent_out_of_range_is_harmless() {
+        let mut c = core();
+        // 索引越界：列表可能刚被 prune_recent 裁过，点的时候索引已经失效。
+        // 既不该 panic，也不该推出「打开某个文件」的命令。
+        c.cfg.recent.clear();
+        let _ = std::mem::take(&mut c.cmds);
+        c.apply_one(UiAction::OpenRecent(0));
+        c.apply_one(UiAction::OpenRecent(99));
+        let cmds = std::mem::take(&mut c.cmds);
+        assert!(
+            !cmds.iter().any(|x| matches!(x, AppCmd::OpenDeck(_))),
+            "没有最近记录时不该打开任何东西，实际 {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn about_reports_the_version() {
+        let mut c = core();
+        c.apply_one(UiAction::About);
+        let toast = c.toast.clone().unwrap_or_default();
+        assert!(
+            toast.contains(rustynote_foundation::VERSION),
+            "「关于」应报出版本号，实际 {toast:?}"
+        );
+    }
+
+    #[test]
+    fn italic_and_underline_toggle_the_default_style() {
+        let mut c = core();
+        // 没有选中文字时，改的是「默认样式」——下一次创建文字会用它。
+        // （注意：改选中与改默认是两条路，都要走；这里验的是默认那条。）
+        let before = c.status().text_italic;
+        c.apply_one(UiAction::ToggleItalic);
+        assert_ne!(
+            c.status().text_italic,
+            before,
+            "ToggleItalic 应改变默认斜体状态"
+        );
+        let before_u = c.status().text_underline;
+        c.apply_one(UiAction::ToggleUnderline);
+        assert_ne!(
+            c.status().text_underline,
+            before_u,
+            "ToggleUnderline 应改变默认下划线状态"
+        );
+    }
+
+    #[test]
     fn remote_key_becomes_board_action() {
         let mut c = core();
         c.scene.add_page();
