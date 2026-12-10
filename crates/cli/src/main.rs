@@ -7,8 +7,19 @@
 
 use anyhow::{bail, Context, Result};
 use rustynote_cast::{
-    make_encoder, CaptureSource, CastClient, CastEvent, CastHost, ClientConfig, H264Encoder,
-    HostConfig, HotspotController, IntraDecoder, IntraLosslessEncoder,
+    make_encoder,
+    CaptureSource,
+    CastClient,
+    CastEvent,
+    CastHost,
+    ClientConfig,
+    H264Encoder,
+    HostConfig,
+    HotspotController,
+    IntraDecoder,
+    IntraLosslessEncoder,
+    // `encode` / `name` 是 trait 方法 —— trait 必须在作用域内才能调用。
+    VideoEncoder,
 };
 use rustynote_foundation::{Capabilities, QualityPreset};
 use std::path::PathBuf;
@@ -528,9 +539,9 @@ fn cmd_bench_cast(args: &[String]) -> Result<()> {
 
         // 合成：换 tick，否则编码器会走"画面无变化"分支、测不到真实耗时。
         let t0 = Instant::now();
-        let mut last = CaptureSource::test_pattern(w, h, 0);
+        let mut last = rustynote_cast::capture::test_pattern(w, h, 0);
         for i in 1..rounds {
-            last = CaptureSource::test_pattern(w, h, i as u64);
+            last = rustynote_cast::capture::test_pattern(w, h, i as u64);
         }
         let synth_us = t0.elapsed().as_micros() as u64 / rounds as u64;
 
