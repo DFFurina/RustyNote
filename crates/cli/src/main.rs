@@ -241,8 +241,22 @@ fn cmd_doctor() -> Result<()> {
     }
 
     println!("\n-- 编码能力 --");
-    println!("  自研帧内无损   可用");
-    println!("  H.264(openh264) 见 cast 层可用性检测");
+    // 这一段以前是**假的**：无损那行硬编码「可用」，H.264 那行干脆写着
+    // 「见 cast 层可用性检测」——**这一节点名「编码能力」，实际什么都没检**。
+    // 而 `--record-selftest` 明明在用真的检测（`H264Encoder::available()`）。
+    //
+    // doctor 是用户出问题时第一个跑的命令，它说的「可用」得是真的可用。
+    // 无损编码是纯 Rust、构造不会失败，所以那行只需说明原因；
+    // H.264 依赖 openh264 的 C 库初始化，**必须真探一次**。
+    println!("  自研帧内无损   可用（纯 Rust，无外部依赖）");
+    println!(
+        "  H.264(openh264) {}",
+        if rustynote_cast::enc::H264Encoder::available() {
+            "可用"
+        } else {
+            "不可用（会自动回退到自研无损）"
+        }
+    );
     Ok(())
 }
 
