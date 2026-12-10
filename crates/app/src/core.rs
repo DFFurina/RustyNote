@@ -1882,6 +1882,10 @@ impl AppCore {
                         '1' => self.apply_one(UiAction::FitPage),
                         '+' | '=' => self.apply_one(UiAction::ZoomIn),
                         '-' => self.apply_one(UiAction::ZoomOut),
+                        // 设置面板里的快捷键表明明写着 Ctrl+, —— 以前这里没有它，
+                        // 于是「按了没反应」。表的另一头是 `ui/src/settings.rs` 的
+                        // `shortlist()`：**改一处就得改另一处**。
+                        ',' => self.apply_one(UiAction::OpenSettings),
                         _ => {}
                     }
                 } else {
@@ -2918,6 +2922,26 @@ mod tests {
         });
         assert!(c.text_editor().is_none());
         assert_eq!(c.scene.current_page().elements.len(), 1);
+    }
+
+    #[test]
+    fn ctrl_comma_opens_settings() {
+        // 设置面板的快捷键表里一直写着「Ctrl+, 设置」，但按键分支里没有 `','` ——
+        // 按了没反应。这个测试把它钉住：表说了的，按键就得真有。
+        let mut c = core();
+        assert!(!c.settings_open, "设置面板初始应是关的");
+        let mut mods = Mods::none();
+        mods.ctrl = true;
+        c.handle_input(InputEvent::Key {
+            key: Key::Char(','),
+            pressed: true,
+            mods,
+            text: None,
+        });
+        assert!(
+            c.settings_open,
+            "Ctrl+, 应打开设置面板（快捷键表里是这么写的）"
+        );
     }
 
     #[test]

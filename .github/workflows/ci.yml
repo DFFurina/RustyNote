@@ -53,6 +53,11 @@ jobs:
       - name: 三平台对等（platform/sys 接口）
         run: python tools/audit_platform_parity.py
 
+      # 设置面板那张快捷键表是「对外说的」，core 的按键分支是「实际做的」。
+      # 两者漂移过一次（表里有 Ctrl+,、按键里没有）。这一项让它不再漂移。
+      - name: 快捷键表 vs 实际绑定
+        run: python tools/audit_shortcuts.py
+
   build-test:
     name: ${{ matrix.os }} / build + test
     runs-on: ${{ matrix.os }}

@@ -222,6 +222,10 @@ fn shortlist(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("Ctrl+-", t(TextKey::ZoomOut)),
         ("Ctrl+0", t(TextKey::ZoomReset)),
         ("Ctrl+1", t(TextKey::FitPage)),
+        // 这两个一直绑着（`core.rs` 的 Ctrl 分支里 `'e'` / `'p'`），但表里漏了。
+        // 表漏项比表虚报轻，但同样是「对外说的和实际做的不一致」。
+        ("Ctrl+E", t(TextKey::ExportPdf)),
+        ("Ctrl+P", t(TextKey::Present)),
         ("F5", t(TextKey::Present)),
         ("F11", t(TextKey::Fullscreen)),
         ("Ctrl+,", t(TextKey::Settings)),
