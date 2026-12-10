@@ -2480,7 +2480,8 @@ mod tests {
         // 映射到画布矩形需要 area 存在；没设时 in_canvas 恒假，什么都不会发生。
         c.set_canvas_area(0.0, 0.0, 800.0, 600.0);
         let n0 = c.scene.current_page().elements.len();
-        let ptr = |event| c.on_remote_input(RemoteInput::Pointer { event });
+        // 闭包捕获的是 `&mut c`，所以要 `mut` 绑定
+        let mut ptr = |event| c.on_remote_input(RemoteInput::Pointer { event });
         // 归一化坐标走一遍「落笔—移动—抬笔」，应产出一笔
         ptr(P::Down {
             x: 0.5,
