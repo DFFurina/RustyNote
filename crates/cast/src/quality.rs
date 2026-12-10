@@ -39,11 +39,13 @@ pub fn sample_from_report(r: &StatsReport) -> Sample {
     // 丢包率由 `frames_sent` / `frames_dropped` 算出 —— 早先这里写死 0，
     // 于是 `BAD_LOSS_PERMILLE` / `GOOD_LOSS_PERMILLE` 两个阈值永远不生效。
     let total = r.frames_sent + r.frames_dropped;
-    let loss_permille = if total == 0 {
-        0
-    } else {
-        (r.frames_dropped.saturating_mul(1000) / total) as u32
-    };
+    // 用 `checked_div` 而不是手写 `if total == 0`：两者等价，但后者会触发
+    // `clippy::manual_checked_ops`（`-D warnings` 下就是编译错误）。
+    let loss_permille = r
+        .frames_dropped
+        .saturating_mul(1000)
+        .checked_div(total)
+        .unwrap_or(0) as u32;
     Sample {
         latency_ms: r.latency_ms_est,
         loss_permille,

@@ -62,6 +62,18 @@ jobs:
 
       # Windows 用静态 CRT：默认的 msvc target 动态链接 vcruntime140.dll，
       # 没装 VC++ 2015-2022 运行库的机器会直接起不来。静态链接后 zip 里两个 exe 自足。
+      # 发布前必须过 clippy。
+      #
+      # 理由：`ci.yml` 里有这一步，但它和 release 是**两条独立流程** ——
+      # test54 就是「发布成功、clippy 却红」的例子（丢包率那段手写了 checked 分支，
+      # `clippy::manual_checked_ops` 在 `-D warnings` 下是编译错误，而 release 只跑 build）。
+      # 放在**构建之前**，红了就不会产出产物，也就走不到发布。
+      #
+      # 只让 Linux 跑：三平台矩阵下重复三次没有意义。
+      - name: Clippy（零警告 · 发布前把关）
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: 构建 release（Windows · 静态 CRT）
         if: runner.os == 'Windows'
         env:
