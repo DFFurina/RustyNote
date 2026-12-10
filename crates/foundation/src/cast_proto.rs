@@ -252,15 +252,32 @@ impl Capabilities {
     }
 
     /// 局域网直连（热点）默认能力集。
+    ///
+    /// **这里的位是发给对端的承诺，不是愿望清单。** 对端拿到 `true` 就会按
+    /// 「你能」来发包/发指令——声明了却没人处理，对端只会石沉大海，而且
+    /// 排查时还会以为是网络问题。
+    ///
+    /// 所以没做完的一律 `false`，做完再翻过来。当前的账：
+    ///
+    /// | 位 | 状态 |
+    /// | --- | --- |
+    /// | `video_h264` | 有（openh264，投屏在用） |
+    /// | `video_av1` | 无 |
+    /// | `video_lossless` | 有（自研帧内无损） |
+    /// | `audio` | **无**——除能力位外全仓没有音频代码；macOS 上还受平台限制 |
+    /// | `remote_input` | 有（语义按键 + 指针手势，见 `core::on_remote_input`） |
+    /// | `scene_sync` | **无**——`SCENE_DELTA` 等常量在，但没有收发方 |
+    /// | `multi_display` | **无**——只有投屏选屏，没有「多显示器各自投」 |
+    /// | `record` | 有（MP4 录制，CI 里 ffprobe 验证过） |
     pub fn lan_default() -> Self {
         Self {
             video_h264: true,
             video_av1: false,
             video_lossless: true,
-            audio: true,
+            audio: false,
             remote_input: true,
-            scene_sync: true,
-            multi_display: true,
+            scene_sync: false,
+            multi_display: false,
             record: true,
         }
     }
