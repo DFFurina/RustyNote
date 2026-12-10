@@ -130,6 +130,13 @@ CI 里这三项都是硬校验（零警告、全绿），详见 [CONTRIBUTING.md
 
 ### macOS
 
+**产物是 `macos-arm64`（Apple Silicon）。Intel Mac 需要自己从源码构建** ——
+本机 `cargo build --release` 出来的就是 x86_64 产物。
+
+原因：**GitHub Actions 已退役 Intel 的 macOS runner**（最后的 `macos-13` 也在退场），
+CI 里产不出 x86_64 的 mac 包。这是环境限制，不是漏了 —— 但**不写出来就是误导**：
+文件名里的架构来自 `uname -m`，所以它不会说谎，可下载页不会替你解释这件事。
+
 - 工具链：`rustup` stable。
 - **未做代码签名与公证**，从 Release 下载后需要去掉隔离标记：`xattr -dr com.apple.quarantine ./rustynote ./rnote`。
 - 生成的应用需要 **屏幕录制权限**（系统设置 → 隐私与安全性 → 屏幕录制），否则枚举显示器与抓屏会失败。
