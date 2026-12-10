@@ -2000,15 +2000,73 @@ impl AppCore {
     ///
     /// 指针与手势要把对端坐标映射到本机屏幕，还没做，所以**明确提示**而不是静默丢弃
     /// （静默丢弃正是之前「投屏遥控没反应」这类问题的来源）。
+    /// 对端的归一化坐标 → 本机**画布窗口坐标**。
+    ///
+    /// 映射到画布矩形，而不是 world 坐标：`on_down/on_move/on_up` 收的本来就是
+    /// 窗口坐标，它们自己会 `window_to_world`。这样「手机画一笔」和「本机画一笔」
+    /// 走的是**同一条落笔逻辑**——压感、当前工具、`in_canvas` 检查全都一致，
+    /// 不会因为来源不同而行为分叉。
+    ///
+    /// 归一化（0..1）而不是像素：两端屏幕尺寸与方向都可能不同，像素没有共同基准。
+    /// 接收侧此前从没实现过指针，所以这个约定由这里定下。
+    fn remote_win(&self, x: f32, y: f32) -> Point {
+        let (ax, ay, aw, ah) = self.view.area;
+        Point::new(ax + x.clamp(0.0, 1.0) * aw, ay + y.clamp(0.0, 1.0) * ah)
+    }
+
+    /// 对端指针事件 → 本机输入。
+    fn remote_pointer(&mut self, event: rustynote_foundation::PointerEvent) {
+        use rustynote_foundation::PointerEvent as P;
+        let t = rustynote_scene::now_secs() * 1000;
+        let mods = crate::input::Mods::none();
+        match event {
+            P::Down {
+                x,
+                y,
+                button,
+                pressure,
+            } => {
+                let p = self.remote_win(x, y);
+                self.on_down(p, button, pressure, t, mods);
+            }
+            P::Move { x, y, pressure } => {
+                let p = self.remote_win(x, y);
+                self.on_move(p, pressure, t, mods);
+            }
+            P::Up { x, y, button } => {
+                let p = self.remote_win(x, y);
+                self.on_up(p, button, t, mods);
+            }
+            // 滚轮与双击不映射：白板的滚轮是缩放、双击是进文字编辑，从手机端
+            // 误触的代价大于收益。**明确不处理**，而不是默默当成别的动作。
+            P::Wheel { .. } | P::DoubleClick { .. } => {}
+        }
+    }
+
+    /// 对端整段轨迹 → 逐点重放。协议注释写着「按时间重放，弱网下比逐点更稳」。
+    fn remote_gesture(&mut self, points: &[(f32, f32, u64)]) {
+        let Some((x0, y0, t0)) = points.first().copied() else {
+            return;
+        };
+        let mods = crate::input::Mods::none();
+        // 首点落笔、中间移动、末点抬笔——和手动画一笔同构。
+        self.on_down(self.remote_win(x0, y0), 0, 1.0, t0, mods);
+        for (x, y, ts) in &points[1..] {
+            self.on_move(self.remote_win(*x, *y), 1.0, *ts, mods);
+        }
+        let (xl, yl, tl) = points[points.len() - 1];
+        self.on_up(self.remote_win(xl, yl), 0, tl, mods);
+    }
+
     fn on_remote_input(&mut self, input: rustynote_foundation::RemoteInput) {
         let key = match input {
             rustynote_foundation::RemoteInput::Key { event } => event,
-            rustynote_foundation::RemoteInput::Pointer { .. } => {
-                self.toast("远程指针暂未支持；可用翻页/撤销等按键");
+            rustynote_foundation::RemoteInput::Pointer { event } => {
+                self.remote_pointer(event);
                 return;
             }
-            rustynote_foundation::RemoteInput::Gesture { .. } => {
-                self.toast("远程手势暂未支持；可用翻页/撤销等按键");
+            rustynote_foundation::RemoteInput::Gesture { points, .. } => {
+                self.remote_gesture(&points);
                 return;
             }
         };
@@ -2416,24 +2474,67 @@ mod tests {
     }
 
     #[test]
-    fn remote_pointer_and_gesture_get_a_toast() {
+    fn remote_pointer_draws_a_stroke() {
+        use rustynote_foundation::{PointerEvent as P, RemoteInput};
         let mut c = core();
-        // 指针/手势还没实现坐标映射，必须**明确提示**而不是静默丢弃——
-        // 静默丢弃正是「投屏遥控没反应」这类问题的来源
-        c.on_remote_input(rustynote_foundation::RemoteInput::Pointer {
-            event: rustynote_foundation::PointerEvent::Move {
+        // 映射到画布矩形需要 area 存在；没设时 in_canvas 恒假，什么都不会发生。
+        c.set_canvas_area(0.0, 0.0, 800.0, 600.0);
+        let n0 = c.scene.current_page().elements.len();
+        let ptr = |event| c.on_remote_input(RemoteInput::Pointer { event });
+        // 归一化坐标走一遍「落笔—移动—抬笔」，应产出一笔
+        ptr(P::Down {
+            x: 0.5,
+            y: 0.5,
+            button: 0,
+            pressure: 1.0,
+        });
+        ptr(P::Move {
+            x: 0.6,
+            y: 0.5,
+            pressure: 1.0,
+        });
+        ptr(P::Up {
+            x: 0.6,
+            y: 0.5,
+            button: 0,
+        });
+        assert!(
+            c.scene.current_page().elements.len() > n0,
+            "远程指针应真的画出一笔（不再是只弹提示）"
+        );
+    }
+
+    #[test]
+    fn remote_gesture_replays_as_one_stroke() {
+        use rustynote_foundation::RemoteInput;
+        let mut c = core();
+        c.set_canvas_area(0.0, 0.0, 800.0, 600.0);
+        let n0 = c.scene.current_page().elements.len();
+        c.on_remote_input(RemoteInput::Gesture {
+            points: vec![(0.2, 0.2, 0), (0.3, 0.3, 20), (0.4, 0.2, 40)],
+            duration_ms: 40,
+        });
+        assert!(
+            c.scene.current_page().elements.len() > n0,
+            "整段轨迹应重放成一笔"
+        );
+    }
+
+    #[test]
+    fn remote_pointer_without_canvas_is_harmless() {
+        use rustynote_foundation::{PointerEvent as P, RemoteInput};
+        let mut c = core();
+        // 刻意不设 canvas area：落笔会被 in_canvas 拦掉，既不该画也不该 panic
+        let n0 = c.scene.current_page().elements.len();
+        c.on_remote_input(RemoteInput::Pointer {
+            event: P::Down {
                 x: 0.5,
                 y: 0.5,
-                pressure: 0.0,
+                button: 0,
+                pressure: 1.0,
             },
         });
-        assert!(c.toast.is_some(), "远程指针应给出提示");
-        c.toast = None;
-        c.on_remote_input(rustynote_foundation::RemoteInput::Gesture {
-            points: vec![(0.1, 0.1, 0)],
-            duration_ms: 10,
-        });
-        assert!(c.toast.is_some(), "远程手势应给出提示");
+        assert_eq!(c.scene.current_page().elements.len(), n0);
     }
 
     #[test]
