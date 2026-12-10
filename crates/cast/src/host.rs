@@ -701,6 +701,19 @@ fn handle_incoming(inner: &Arc<HostInner>, dev_id: &str, m: MessageBase) -> bool
     }
 }
 
+/// 同时服务的媒体源地址上限。
+///
+/// `media_loop` 里有**两张按源地址建的表**：`reasm`（每源一个重组器）与
+/// `decs`（每源一个解码器，含 openh264 解码器实例）。两张都只 `or_insert_with`、
+/// 从不删除，而**媒体走 UDP、源地址可伪造** —— 没有上限就能把内存撑起来。
+///
+/// 到上限时**整体清空重建**：两者都是无状态的（重组器按帧独立、解码器每帧独立解码），
+/// 清空的代价只是丢掉正在拼的那一帧，下一帧会重新开始。
+///
+/// 取 8 而不是更小：正常投屏只有**一个**源（一台设备一条媒体流），
+/// 8 是留给"上一个连接还没退干净、新连接已经上来"这种重连窗口的余量。
+const MAX_PEERS: usize = 8;
+
 fn media_loop(inner: Arc<HostInner>, sock: Option<Arc<UdpSocket>>) {
     let sock = match sock {
         Some(s) => s,
@@ -713,6 +726,13 @@ fn media_loop(inner: Arc<HostInner>, sock: Option<Arc<UdpSocket>>) {
     while !inner.stop.load(Ordering::SeqCst) {
         match sock.recv_from(&mut buf) {
             Ok((n, src)) => {
+                // 上限只对**新来的源**生效：已在服务的源继续用自己那份状态，
+                // 否则一次洪泛会把正在投屏的那台设备也一起清掉。
+                if !reasm.contains_key(&src) && reasm.len() >= MAX_PEERS {
+                    log::warn!("host: 媒体源已达上限 {}，清空重建", MAX_PEERS);
+                    reasm.clear();
+                    decs.clear();
+                }
                 let r = reasm
                     .entry(src)
                     .or_insert_with(|| Reassembler::new(MAX_FRAME_BYTES))
