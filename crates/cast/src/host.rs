@@ -657,13 +657,13 @@ fn handle_incoming(inner: &Arc<HostInner>, dev_id: &str, m: MessageBase) -> bool
             // 开关**在网络层就生效**，而不是收下来再由上层丢：省掉无谓的解析与
             // 事件，也让对端知道自己被拒（原来 `REMOTE_INPUT_REPLY` 没人回过）。
             if !inner.allow_remote_input.load(Ordering::SeqCst) {
-                reply_remote(&inner, src.ip(), false, "disabled");
+                reply_remote(&inner, dev_id, false, "disabled");
                 return true;
             }
             if let Ok(input) = m.parse_body::<RemoteInput>() {
                 inner.bus.emit(CastEvent::RemoteInput(input));
                 // 接受了也回一句：对端才确认自己发的键真的生效了。
-                reply_remote(&inner, src.ip(), true, "");
+                reply_remote(&inner, dev_id, true, "");
             }
             true
         }
@@ -762,23 +762,22 @@ fn media_loop(inner: Arc<HostInner>, sock: Option<Arc<UdpSocket>>) {
     }
 }
 
-/// 给某个来源 IP 回一句 `REMOTE_INPUT_REPLY`。
+/// 给某个设备回一句 `REMOTE_INPUT_REPLY`。
 ///
 /// 这条消息之前在协议里有常量、却**从来没人发过**（对端发完反向控制只能靠猜）。
 /// 现在接受与拒绝都回一句，对端能区分「生效了」和「被关了」。
-fn reply_remote(inner: &Arc<HostInner>, ip: IpAddr, accepted: bool, reason: &str) {
+///
+/// 按 `dev_id` 找会话而不是按源 IP：`handle_incoming` 手上只有 `dev_id`，
+/// 而且它比 IP 准——同一台机器换 IP 也还是同一个设备。
+fn reply_remote(inner: &Arc<HostInner>, dev_id: &str, accepted: bool, reason: &str) {
     let Ok(r) = MessageBase::of(
         msg::REMOTE_INPUT_REPLY,
         &serde_json::json!({"accepted": accepted, "reason": reason}),
     ) else {
         return;
     };
-    let s = inner.sessions.read();
-    for sess in s.values() {
-        if sess.device.addr == ip {
-            let _ = sess.out.send(r);
-            return;
-        }
+    if let Some(sess) = inner.sessions.read().get(dev_id) {
+        let _ = sess.out.send(r);
     }
 }
 
