@@ -416,6 +416,33 @@ let mut decs: HashMap<SocketAddr, (IntraDecoder, Option<H264Dec>)> = HashMap::ne
 **共同点：凡是要按"包里的长度字段"切数据的，都做了"实长与声明必须一致"的校验** ——
 而不是"够长就切"。这一条是最关键的区别。
 
+
+### 6.0.3 发布流程里已知的环境问题：macOS arm64 runner 排队
+
+**GitHub 自己会在 job 上说这句话：**
+
+```
+- Due to capacity constraints, jobs targeting macOS arm64 runners
+  may experience longer queue times.
+```
+
+**表现**：`ubuntu` 与 `windows` 的 package 五六分钟就完成，而 `macos-latest / package`
+会长时间停在排队。整条 Release 因此远超预期时长（正常 ~8 分钟，卡住时十几分钟）。
+
+**已经发生过一次真实的失败**：`v0.1.0-test53` 的 macOS package **排队 15 分钟被超时杀掉**，
+于是只有 1 zip + 1 tar.gz。**而"确认产物齐全"那一步正确地拒绝了发布**
+（而不是发布一个残缺版本），日志里给的重跑提示是 `gh run rerun <run-id> --failed` ——
+重跑后 5m18s 完成、三平台齐全。
+
+**所以遇到这种情况的正确动作是**：
+
+1. **不要**去改 workflow —— 这不是配置问题
+2. `gh run rerun <run-id> --failed`（只重跑失败的 job，其余复用）
+3. 如果 `macos` 又排队超时，**再重跑**；这是容量问题，重试是唯一手段
+
+**顺带一条**：因为存在这个不确定性，`release.yml` 里那句"确认产物齐全"的断言是必要的 ——
+**它把"runner 排队失败"和"真的少了一个平台"这两种情况都挡住，不让残缺版本流出去。**
+
 ### 6.1 本机的其它环境事实
 
 - 无交互式桌面会话，所以任何依赖桌面 API 的路径（DXGI 抓屏、GDI、系统输入注入）都无法在本地实测。
