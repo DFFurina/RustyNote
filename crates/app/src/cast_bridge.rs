@@ -57,7 +57,6 @@ impl Default for CastSnapshot {
     fn default() -> Self {
         Self {
             state: MirrorState::Idle,
-            sleep_inhibited: false,
             pin: String::new(),
             quality: QualityPreset::High,
             auto_quality: true,
@@ -193,6 +192,7 @@ impl CastBridge {
             stats: HashMap::new(),
             hotspot_available: None,
             stream_rec: crate::recorder::Recorder::new(),
+            sleep_inhibited: false,
         }
     }
 
