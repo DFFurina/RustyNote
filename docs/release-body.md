@@ -29,7 +29,8 @@
 ```
 rnote bench-cast [轮数]
 [cast-enc-bench] preset=Ultra encoder=intra-lossless scaled=false 1920x1080 \
-  synth_us=.. down_us=.. enc_us=.. bytes_per_frame=.. openh264=no
+  synth_us=.. down_us=.. enc_us=.. bytes_per_frame=.. enc_ok=true \
+  intra_dec_ok=true intra_dec_us=.. openh264=no
 ```
 
 **为什么需要它**：唯一的投屏基准 `[cast-e2e-bench]` 要走两个进程 + 网络 + 发现，
