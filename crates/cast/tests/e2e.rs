@@ -423,7 +423,35 @@ fn loopback_pin_reject_then_accept_and_stream() {
         let _ = wait_event(&host_ev, Duration::from_secs(6), &mut log, |e| {
             matches!(e, CastEvent::Stats(_))
         });
-        assert!(!host.session_stats().is_empty(), "应登记会话统计");
+
+        // ---- 性能基线 ----
+        //
+        // 投屏是这个项目的重点，但此前**没有任何性能数字**——e2e 只证"链路通"，
+        // 而 `StatsReport` 里其实一直有 `encode_us_avg` / `capture_us_avg` /
+        // `latency_ms_est`。这里把它们打成**固定格式**，CI 日志里可 grep 成趋势。
+        //
+        // **断言只做结构性的，不设硬阈值。** 理由：共享 runner 的抖动很大
+        // （本文件 405 行那次 20s 超时就是实例），硬阈值会把基准变成 flaky 测试。
+        // 结构性断言能抓的是一类真问题：**统计没接上**（值恒为 0）。
+        let stats = host.session_stats();
+        assert!(!stats.is_empty(), "应登记会话统计");
+        for (id, s) in &stats {
+            println!(
+                "[cast-bench] session={id} sent={} dropped={} bytes={} enc_us={} cap_us={} lat_ms={} quality={:?}",
+                s.frames_sent,
+                s.frames_dropped,
+                s.bytes_sent,
+                s.encode_us_avg,
+                s.capture_us_avg,
+                s.latency_ms_est,
+                s.quality
+            );
+            assert!(s.frames_sent > 0, "应至少发过一帧（sent=0 说明统计没接上）");
+            assert!(
+                s.encode_us_avg > 0,
+                "编码耗时应被记录；为 0 说明统计没接上，而不是\"编码很快\""
+            );
+        }
     }
 
     // 4) 反向输入 + 关键帧请求不报错
