@@ -76,8 +76,10 @@
 | 手机投屏（WebRTC 接收） | `EasiNote.Mirror`（CEF 承载 RTC 网页） | **做**（原生实现，不引入浏览器） | 去掉进程税、去掉字符串信令、可控编解码 |
 | 扫码连接 | `MirrorQrCodeHelper` + 公网短链 `r302.cc` | **降级做**（本地生成二维码） | `qrcode` crate 本地生成，内容为 `IP:Port + 一次性 token`；不依赖任何公网服务 |
 | 热点直连 | `Cvte.Hotspot` / `Win10Hotspot` / `NetcomHelper` | **做**（离线直连，RustyNote 新增） | 教室无网/内网隔离是真实场景 |
-| 局域网自动发现 | **原软件没有**（只有扫码） | **做**（RustyNote 新增，`mdns-sd`） | 免扫码体验；失败再回退扫码 |
-| 动态/静态双端口监听 | `MirrorTcpCombineServer` | **做**（但改为固定端口区间 47800-47810） | 保留"入口稳定"的设计，去掉防火墙反复弹窗 |
+| 局域网自动发现 | **原软件没有**（只有扫码） | **做**（RustyNote 新增，**UDP 组播 + 有限广播**） | 免扫码体验；失败再回退扫码 |
+| ↳ 更正（2026-12） | **原写「`mdns-sd`」，但实际没用它**：`Cargo.toml` 里声明过 `mdns-sd = "0.15"`，而**没有任何 crate 引用**（源码 0 命中）——该声明已删除。发现走的是组播 `239.255.71.10` + 广播双通道，**组播被关的网络用 `--host <IP>` 直连兜住** | 见 `crates/cast/src/disc.rs` |
+| 动态/静态双端口监听 | `MirrorTcpCombineServer` | **做**（改为三个固定端口 47110 信令 / 47111 媒体 / 47112 发现） | 保留"入口稳定"的设计，去掉防火墙反复弹窗 |
+| ↳ 更正（2026-12） | **原写「固定端口区间 47800-47810」是错的**，代码是 `cast_proto.rs:17-21` 的三个常量 | 端口固定才好写防火墙规则 |
 | APK/手机端协议兼容 | `MasterMessageID`/`MobileMessageID` | **降级做**（不复刻原手机 APP 协议，只定义 RustyNote 自己的协议） | 复刻原协议需要逐条对齐且被 8xx 未定义指令卡住；RustyNote 双端自研 |
 | 接收侧码率自适应 | **原软件没有** | **做**（RustyNote 新增） | 用 `openh264` 侧控制 + 反馈通道 |
 | 硬件编解码 | **被主动禁用**（`disable-webrtc-hw-decoding`） | **做**（新增，硬解优先） | 延迟与功耗 |
@@ -90,13 +92,13 @@
 
 | 原软件能力 | 原实现 | 决策 | 理由 |
 | --- | --- | --- | --- |
-| 多显示器/副屏 | `SplitScreen` | **做** | `winit` 多窗口 |
+| 多显示器/副屏 | `SplitScreen` | **部分做**（投屏**选屏**已做；**独立副屏输出窗口未做**） | `winit` 多窗口是另一个量级的重构；当前替代路径是「把投屏画面铺到白板批注」 |
 | 崩溃上报 | `Sentry` + `CrashSDK.dll` + `CrashRpt.exe` | **不做**（改本地 panic 日志 + 可选导出） | 三套并存是明显的技术债 |
 | 自动更新 | `Updater.dll`/`LibEasiUpdate`/`EasiUpdate3Setup.exe`/`EasiAgent` | **不做** | 离线分发 |
 | U 盾/加密狗授权 | `USBKeySDK`/`SWCoreSharp`/`CH9326DLL`/`VBIDEApi` | **不做** | 无授权体系 |
 | 防火墙修复/网络修复工具 | `EasiNote.FirewallRepair.exe`、`NetworkRepair.exe` | **不做**（改设计：固定端口 + 安装期规则） | 工具是补丁，不是方案 |
 | 多语言（14 语种卫星程序集） | `cs/de/es/fr/it/ja/ko/nl/pl/pt-BR/ru/tr/zh-Hans/zh-Hant` | **降级做**（首版 zh-CN + en） | 体积与维护 |
-| 日志（7 天，按连接建目录） | `MarkdownLogger` | **做**（单文件滚动） | 保留可诊断性，去掉文件爆炸 |
+| 日志（7 天，按连接建目录） | `MarkdownLogger` | **未实现**（2026-12 核：只有 `env_logger` 打 stderr，**无文件目标**） | 原写「做（单文件滚动）」与代码不符；排错目前靠 `rnote doctor` 输出 + 终端日志 |
 | 遥测/APM | `grail`/`apm.gz.cvte.cn`/`Cvte.DotNet.DataCollection`/`JetBrains.Profiler.Api` | **不做** | 离线 |
 | AI 助手（OpenAI/自研） | `Microsoft.Agents.AI*` + `OpenAI.dll` + `SeewoAiServiceClient` + `EasiNote.McpServer` | **不做** | 需网络与服务端 |
 | 插件体系 | `manifest.coin` + MEF + Telescope | **降级做**（静态注册表，无 MEF） | 需要扩展性但不需要 86 任务+反射 |
