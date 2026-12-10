@@ -39,6 +39,11 @@ jobs:
       - name: 派发覆盖（CastEvent / BridgeEvent / InputEvent）
         run: python tools/audit_events.py
 
+      # 第 6 条通道：ui → app 的 UiOutput（前 5 条已由上两个脚本覆盖）。
+      # 有字段没人读就是死字段——"看着有、实际不通"的另一种形态。
+      - name: 派发覆盖（UiOutput）
+        run: python tools/audit_uioutput.py
+
       # 09 文档里判"未实现"的关键词，从 0 命中变成有命中 → 文档该重核
       - name: 文档反证（09 的未实现判定）
         run: python tools/verify_coverage.py
