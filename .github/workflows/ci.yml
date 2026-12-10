@@ -58,6 +58,11 @@ jobs:
       - name: 快捷键表 vs 实际绑定
         run: python tools/audit_shortcuts.py
 
+      # 文档里的本地路径引用：写错或改名后不同步，用户点开就是 404，
+      # 而且没有任何机制会因此报错。
+      - name: 文档路径引用
+        run: python tools/audit_doc_paths.py
+
   build-test:
     name: ${{ matrix.os }} / build + test
     runs-on: ${{ matrix.os }}
