@@ -57,6 +57,11 @@ jobs:
       - name: 覆盖率数字一致性
         run: python tools/check_coverage_numbers.py
 
+      # 一天里犯了两次同类错：把模块级函数写成 `Enum::fn`、调 trait 方法却没导入 trait。
+      # 这个纯文本检查核对 CLI 用到的 cast 符号有没有可见路径 —— 不编译也能跑。
+      - name: CLI 符号路径可见性
+        run: python tools/check_cast_symbols.py
+
       # 编码检查：控制台显示乱码不代表文件坏了，这个脚本才是判据
       - name: 编码检查
         run: python tools/check_encoding.py
