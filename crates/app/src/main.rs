@@ -1950,6 +1950,7 @@ fn build_ui_ctx<'a>(
         device_count: snapshot.device_count,
         hotspot_reason: core.cast.hotspot_unavailable_reason(),
         preview: snapshot.preview.clone(),
+        recording_stream: core.cast.recording_stream(),
     };
     rustynote_ui::UiCtx {
         lang: core.lang,

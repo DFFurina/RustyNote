@@ -435,6 +435,12 @@ pub enum Extra {
     Clone,
     /// 投屏面板：把收到的那一帧铺到白板上。
     InsertCastFrame,
+    /// 投屏面板：开始录制投屏流。
+    StartStreamRecord,
+    /// 投屏面板：停止录制投屏流。
+    StopStreamRecord,
+    /// 投屏面板：录制投屏流的悬停说明。
+    StreamRecordTip,
     Custom,
     Width,
     CancelExport,
@@ -537,6 +543,9 @@ impl Extra {
             Extra::RestoreLast => "启动时恢复上次课件",
             Extra::Clone => "克隆一份",
             Extra::InsertCastFrame => "铺到白板",
+            Extra::StartStreamRecord => "录制投屏",
+            Extra::StopStreamRecord => "停止录制",
+            Extra::StreamRecordTip => "把投屏画面录成 MP4（存在数据目录的 cast-recordings 下）",
             Extra::Custom => "自定义",
             Extra::Width => "线宽",
             Extra::CancelExport => "取消导出",
@@ -628,6 +637,11 @@ impl Extra {
             Extra::RestoreLast => "Reopen last deck at startup",
             Extra::Clone => "Duplicate",
             Extra::InsertCastFrame => "Put on board",
+            Extra::StartStreamRecord => "Record cast",
+            Extra::StopStreamRecord => "Stop recording",
+            Extra::StreamRecordTip => {
+                "Record the mirrored screen to MP4 (under cast-recordings in the data dir)"
+            }
             Extra::Custom => "Custom",
             Extra::Width => "Width",
             Extra::CancelExport => "Cancel export",

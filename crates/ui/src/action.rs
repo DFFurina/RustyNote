@@ -88,6 +88,8 @@ pub enum UiAction {
     CastToggleRemoteInput(bool),
     CastToggleHotspot(bool),
     CastRefreshDevices,
+    /// 录制投屏流（收到的那一帧，屏幕上真看到的画面）。
+    CastToggleStreamRecord(bool),
     OpenSettings,
     CloseSettings,
     SetLang(Lang),

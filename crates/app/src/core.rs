@@ -634,6 +634,23 @@ impl AppCore {
                     self.toast(format!("开机自启设置失败：{e}"));
                 }
             }
+            A::CastToggleStreamRecord(on) => {
+                let was = self.cast.recording_stream();
+                match self.cast.set_record_stream(on) {
+                    Ok(()) => {
+                        if on && !was {
+                            self.toast("开始录制投屏流");
+                        } else if !on && was {
+                            // 产物在哪要说出来，否则用户不知道录到哪去了
+                            match self.cast.stream_output() {
+                                Some(p) => self.toast(format!("投屏流已保存：{}", p.display())),
+                                None => self.toast("投屏流录制已停止"),
+                            }
+                        }
+                    }
+                    Err(e) => self.toast(format!("录制投屏流失败：{e}")),
+                }
+            }
             A::Copy => self.copy_selection(),
             A::Cut => {
                 self.copy_selection();

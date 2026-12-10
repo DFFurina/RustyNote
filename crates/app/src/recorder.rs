@@ -25,7 +25,11 @@ pub struct RecorderState {
     pub frames: u32,
 }
 
-/// 帧率上限（超过就丢帧，白板场景 10fps 已够）。
+/// 默认帧率上限（超过就丢帧）。
+///
+/// 白板录制 10fps 足够——内容变化慢。但**录制投屏流**要用更高值：
+/// 手机画面常有动画与手写，10fps 会一顿一顿。所以帧率是可配的，
+/// 这个常量只当默认。
 pub const MAX_FPS: u32 = 10;
 /// 录制帧的最大长边（超过会等比缩小，避免文件爆炸）。
 pub const MAX_EDGE: u32 = 1600;
@@ -50,6 +54,8 @@ pub struct Recorder {
     dir: Option<PathBuf>,
     started: Option<Instant>,
     last_ms: u64,
+    /// 本次录制的帧率上限。`start` 时定下，之后不再变。
+    fps: u32,
     /// 编码线程回传的进度（帧数 / 已编码毫秒），用于 UI 显示。
     progress: std::sync::Arc<std::sync::atomic::AtomicU32>,
     errors: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -87,6 +93,7 @@ impl Recorder {
             dir: None,
             started: None,
             last_ms: 0,
+            fps: MAX_FPS,
             progress: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             errors: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
@@ -124,7 +131,20 @@ impl Recorder {
             return true;
         }
         let now = self.elapsed_ms();
-        now.saturating_sub(self.last_ms) >= (1000 / MAX_FPS as u64).max(1)
+        now.saturating_sub(self.last_ms) >= (1000 / self.fps.max(1) as u64).max(1)
+    }
+
+    /// 设定本次录制的帧率上限（在 `start` 之前调）。
+    ///
+    /// 白板录制用默认 10 就够；录制投屏流建议 15–20，否则手机上的动画
+    /// 与手写会一顿一顿。
+    pub fn set_fps(&mut self, fps: u32) {
+        self.fps = fps.clamp(1, 60);
+    }
+
+    /// 本次录制的帧率上限。
+    pub fn fps(&self) -> u32 {
+        self.fps
     }
 
     /// 开始录制。
@@ -137,12 +157,13 @@ impl Recorder {
         let d = dir.clone();
         let progress = self.progress.clone();
         let errors = self.errors.clone();
+        let fps = self.fps;
         progress.store(0, std::sync::atomic::Ordering::Relaxed);
         errors.lock().map(|mut e| e.clear()).ok();
 
         let handle = std::thread::Builder::new()
             .name("rnote-record".into())
-            .spawn(move || encode_loop(rx, d, progress, errors))
+            .spawn(move || encode_loop(rx, d, progress, errors, fps))
             .map_err(|e| format!("启动录制线程失败：{e}"))?;
 
         self.tx = Some(tx);
@@ -165,7 +186,7 @@ impl Recorder {
             return;
         }
         let now = self.elapsed_ms();
-        if now.saturating_sub(self.last_ms) < (1000 / MAX_FPS as u64).max(1) {
+        if now.saturating_sub(self.last_ms) < (1000 / self.fps.max(1) as u64).max(1) {
             return;
         }
         if rgba.len() != (w as usize * h as usize * 4) {
@@ -254,6 +275,7 @@ fn encode_loop(
     dir: PathBuf,
     progress: std::sync::Arc<std::sync::atomic::AtomicU32>,
     errors: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    fps: u32,
 ) {
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -309,7 +331,7 @@ fn encode_loop(
                     continue;
                 }
                 let dur = if samples.is_empty() {
-                    (1000 / MAX_FPS as u64).max(1) as u32
+                    (1000 / fps.max(1) as u64).max(1) as u32
                 } else {
                     (ts_ms.saturating_sub(last_ts)).max(1) as u32
                 };
@@ -360,7 +382,7 @@ fn encode_loop(
         file: OUTPUT_NAME.into(),
         started_unix_ms: started,
         duration_ms: last_ts,
-        fps_limit: MAX_FPS,
+        fps_limit: fps,
         frames: samples.len() as u32,
         codec: "h264/avc1".into(),
     };

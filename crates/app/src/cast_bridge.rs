@@ -118,6 +118,10 @@ pub struct CastBridge {
     stats: HashMap<String, StatsReport>,
     /// 热点的可用性在启动时探一次，之后缓存（探测会执行外部命令，不能每帧做）。
     hotspot_available: Option<bool>,
+    /// 录制投屏流用的录制器——**复用白板那套 MP4 封装**（openh264 → Annex-B →
+    /// AVCC → 自写 MP4）。协议的 `Capabilities.record` 一直只是个能力位，
+    /// 这是第一次把它落地。
+    stream_rec: crate::recorder::Recorder,
 }
 
 /// 画质阶梯（从低到高）。显式写出来，不依赖枚举的声明顺序——一共 **5** 档，
@@ -173,6 +177,7 @@ impl CastBridge {
             devices: HashMap::new(),
             stats: HashMap::new(),
             hotspot_available: None,
+            stream_rec: crate::recorder::Recorder::new(),
         }
     }
 
@@ -338,6 +343,42 @@ impl CastBridge {
         self.snap.auto_quality = on;
     }
 
+    /// 开始/结束录制投屏流。
+    ///
+    /// 用**独立于白板录制**的一个录制器：老师可能一边讲课录制、一边投屏，
+    /// 两条产物不该互相打断。录的是**收到的那一帧**（屏幕上真看到的画面）。
+    pub fn set_record_stream(&mut self, on: bool) -> Result<(), String> {
+        if on {
+            if self.stream_rec.is_active() {
+                return Ok(());
+            }
+            let dir = rustynote_platform::data_dir()
+                .join("cast-recordings")
+                .join(rustynote_scene::now_secs().to_string());
+            // 投屏有动画与手写，10fps 会一顿一顿；20 够顺，体积也可控。
+            self.stream_rec.set_fps(20);
+            self.stream_rec.start(dir)?;
+        } else {
+            let _ = self.stream_rec.stop();
+        }
+        Ok(())
+    }
+
+    /// 投屏流是否正在录制。
+    pub fn recording_stream(&self) -> bool {
+        self.stream_rec.is_active()
+    }
+
+    /// 录制流的产物路径（结束后才有意义）。
+    pub fn stream_output(&self) -> Option<std::path::PathBuf> {
+        self.stream_rec.output_path()
+    }
+
+    /// 录制流过程中攒下的错误（编码失败之类）。
+    pub fn stream_errors(&self) -> Vec<String> {
+        self.stream_rec.errors()
+    }
+
     pub fn set_remote_input(&mut self, on: bool) {
         self.snap.allow_remote_input = on;
         self.cfg.allow_remote_input = on;
@@ -438,6 +479,14 @@ impl CastBridge {
                     self.snap.state = s;
                 }
                 CastEvent::Frame(f) => {
+                    // 投屏流录制：**每帧都喂**。
+                    //
+                    // 位置放在预览那段之前、且在它的 `if` 之外是有意的：预览只在
+                    // 尺寸小时才更新（节流省内存），而录制不该跟着省——少喂一帧
+                    // 就是少一帧画面。`push_frame` 自己会按帧率丢帧。
+                    if self.stream_rec.is_active() {
+                        self.stream_rec.push_frame(f.width, f.height, &f.pixels);
+                    }
                     // 预览只保留 1/4 缩略，避免占内存
                     if self
                         .snap

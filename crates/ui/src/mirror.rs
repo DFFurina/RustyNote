@@ -33,6 +33,8 @@ pub struct MirrorPanelState {
     pub hotspot_reason: Option<String>,
     /// 缩略画面（接收到的首帧），RGBA8。
     pub preview: Option<(u32, u32, Vec<u8>)>,
+    /// 是否正在录制投屏流。
+    pub recording_stream: bool,
 }
 
 impl Default for MirrorPanelState {
@@ -50,6 +52,7 @@ impl Default for MirrorPanelState {
             device_count: 0,
             hotspot_reason: None,
             preview: None,
+            recording_stream: false,
         }
     }
 }
@@ -573,6 +576,24 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut 
             .clicked()
             {
                 out.push(UiAction::InsertCastFrame);
+            }
+            // 录制投屏流：录的是**屏幕上真看到的画面**（收到的那一帧）。
+            // 用独立录制器，不和白板录制抢——老师可能一边讲课录制一边投屏。
+            if widgets::text_btn(
+                ui,
+                t,
+                if p.mirror.recording_stream {
+                    Extra::StopStreamRecord.text(lang)
+                } else {
+                    Extra::StartStreamRecord.text(lang)
+                },
+                p.mirror.recording_stream,
+                p.mirror.state == MirrorState::Streaming,
+                Extra::StreamRecordTip.text(lang),
+            )
+            .clicked()
+            {
+                out.push(UiAction::CastToggleStreamRecord(!p.mirror.recording_stream));
             }
 
             // ---- 底部动作：网络诊断 ----
