@@ -7,7 +7,8 @@
 
 use anyhow::{bail, Context, Result};
 use rustynote_cast::{
-    CaptureSource, CastClient, CastEvent, CastHost, ClientConfig, HostConfig, HotspotController,
+    make_encoder, CaptureSource, CastClient, CastEvent, CastHost, ClientConfig, H264Encoder,
+    HostConfig, HotspotController, IntraDecoder, IntraLosslessEncoder,
 };
 use rustynote_foundation::{Capabilities, QualityPreset};
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ const USAGE: &str = r#"rnote - RustyNote 命令行工具
                                             --source test 用合成测试图，无需桌面会话）
   rnote hotspot <on|off|status> [--ssid S] [--pass P]
                                             离线热点开关
+  rnote bench-cast [轮数]                   投屏编码基准（逐画质档测合成/缩放/编码/解码）
+                                            不需要第二台设备，也不需要桌面会话
 
 画质档位: ultra | high | medium | low | minimal
 "#;
@@ -87,6 +90,7 @@ fn run(args: &[String]) -> Result<()> {
         "cast-host" => cmd_cast_host(&args[1..]),
         "cast-client" => cmd_cast_client(&args[1..]),
         "hotspot" => cmd_hotspot(&args[1..]),
+        "bench-cast" => cmd_bench_cast(&args[1..]),
         other => {
             bail!("未知子命令 `{other}`，运行 `rnote help` 查看用法")
         }
@@ -499,6 +503,96 @@ fn cmd_to_png(src: Option<PathBuf>, dst: Option<PathBuf>) -> Result<()> {
 }
 
 // -------------------------------------------------------------------- 投屏
+
+/// 投屏编码基准：逐画质档测「合成 → 缩放 → 编码 → 解码」各段耗时。
+///
+/// 输出一行机器可解析的 `[cast-bench]`，与 `--bench-startup` / `--bench-interaction`
+/// 同一风格。存在的理由：端到端那个基准（`tests/e2e.rs`）要走两个进程 + 网络 + 发现，
+/// 所以改一次编码参数没法立刻知道快了还是慢了 —— 这里只测编码本身。
+///
+/// 两条编码路径都覆盖：`make_encoder` 在 openh264 可用时给 H.264，否则回退帧内无损；
+/// `openh264=no` 就说明这一轮跑的是无损路径。
+fn cmd_bench_cast(args: &[String]) -> Result<()> {
+    let rounds: u32 = args
+        .first()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20)
+        .max(1);
+
+    // 用 1080p：多数档位的 max_width 低于它，缩放分支才会真的走到。
+    let (w, h) = (1920u32, 1080u32);
+    println!("[cast-bench] rounds={rounds} src={w}x{h}");
+
+    for preset in QualityPreset::ALL {
+        let q = preset.profile();
+
+        // 合成：换 tick，否则编码器会走"画面无变化"分支、测不到真实耗时。
+        let t0 = Instant::now();
+        let mut last = CaptureSource::test_pattern(w, h, 0);
+        for i in 1..rounds {
+            last = CaptureSource::test_pattern(w, h, i as u64);
+        }
+        let synth_us = t0.elapsed().as_micros() as u64 / rounds as u64;
+
+        // 缩放：按档位上限决定目标尺寸（不超限则原样，保证无损）。
+        let t1 = Instant::now();
+        let (ew, eh) = rustynote_cast::enc::intra::target_size(w, h, &q);
+        let scaled = ew != w || eh != h;
+        let _ = if scaled {
+            rustynote_cast::enc::intra::downscale(&last.pixels, w, h, ew, eh)
+        } else {
+            last.pixels.clone()
+        };
+        let down_us = t1.elapsed().as_micros() as u64;
+
+        // 编码：走 make_encoder，与实际投屏同一条路。
+        let t2 = Instant::now();
+        let mut enc = make_encoder(q);
+        let mut bytes = 0u64;
+        let mut ok = true;
+        for i in 0..rounds {
+            match enc.encode(&last, i == 0) {
+                Ok(chunks) => bytes += chunks.iter().map(|c| c.len() as u64).sum::<u64>(),
+                Err(e) => {
+                    ok = false;
+                    eprintln!("[cast-bench] {preset:?} 编码失败：{e}");
+                    break;
+                }
+            }
+        }
+        let enc_us = t2.elapsed().as_micros() as u64 / rounds as u64;
+
+        // 解码：拿同一帧的产物解一次，确认通路完整（解码器只对无损路径有意义）。
+        let t3 = Instant::now();
+        let mut dec_ok = false;
+        let mut intra = IntraLosslessEncoder::new(q);
+        if let Ok(chunks) = intra.encode(&last, true) {
+            let mut flat = Vec::new();
+            for c in chunks {
+                flat.extend_from_slice(&c);
+            }
+            if !flat.is_empty() {
+                let mut dec = IntraDecoder::new();
+                dec_ok = dec.decode(&flat, 0).is_ok();
+            }
+        }
+        let dec_us = t3.elapsed().as_micros() as u64;
+
+        println!(
+            "[cast-bench] preset={preset:?} encoder={} scaled={scaled} {ew}x{eh} \
+synth_us={synth_us} down_us={down_us} enc_us={enc_us} bytes_per_frame={} enc_ok={ok} \
+intra_dec_ok={dec_ok} intra_dec_us={dec_us} openh264={}",
+            enc.name(),
+            bytes / rounds as u64,
+            if H264Encoder::available() {
+                "yes"
+            } else {
+                "no"
+            },
+        );
+    }
+    Ok(())
+}
 
 fn cmd_cast_host(args: &[String]) -> Result<()> {
     let q = opt(args, "--quality")
