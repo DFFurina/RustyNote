@@ -11,6 +11,42 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # 结构审计：不编译、不跑测试，只跑几个 Python 脚本查"看着有、实际不通"。
+  #
+  # 单独一个 job 而不是塞进 matrix：这几个脚本几秒钟就完，没必要在三个平台各跑
+  # 一遍。而且它查的是**代码结构**（不是运行时行为），平台无关。
+  #
+  # 这些检查原本是一次性的手工作业（"逐个人肉核对哪些按钮没接线"），
+  # 现在变成可重跑的：新加事件类型时忘记接线，这里会直接失败。
+  audit:
+    name: 结构审计（派发覆盖 / 文档反证）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 5 个派发点：漏写一个 arm 若还带 `_ =>` 兜底，就是静默失联。
+      # 脚本会报出「漏了几个 + 有没有兜底」。
+      - name: 派发覆盖（UiAction / AppCmd）
+        run: python tools/audit_dispatch.py
+
+      - name: 派发覆盖（CastEvent / BridgeEvent / InputEvent）
+        run: python tools/audit_events.py
+
+      # 09 文档里判"未实现"的关键词，从 0 命中变成有命中 → 文档该重核
+      - name: 文档反证（09 的未实现判定）
+        run: python tools/verify_coverage.py
+
+      # 编码检查：控制台显示乱码不代表文件坏了，这个脚本才是判据
+      - name: 编码检查
+        run: python tools/check_encoding.py
+
   build-test:
     name: ${{ matrix.os }} / build + test
     runs-on: ${{ matrix.os }}
