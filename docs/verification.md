@@ -326,6 +326,36 @@ CPU             8 核
 
 上面的表是**手工逐个核**出来的 —— 只有 11 个，核得动。
 
+
+### 6.0.2 网络包解析的边界（2026-12 审计）
+
+上一节修了 `frag::slots` 的槽数上限后，顺势把**网络包解析**这条路逐层查了一遍 ——
+这是最容易出越界/panic 的地方。
+
+**`frag`（UDP 媒体分片）—— 四道检查都在，严密**：
+
+| 检查 | 位置 | 作用 |
+| --- | --- | --- |
+| `b.len() < FRAG_HDR_LEN` | `frag.rs:74` | 头不足 17 字节直接拒绝 |
+| `body.len() != hdr.payload_len` | `frag.rs:216` | **严格相等** —— 不是"够长就行"，声明与实际不一致就丢弃 |
+| `frag_total == 0 \|\| frag_idx >= frag_total` | `frag.rs:225` | 非法分片序号（**这就是我一度以为缺失、实际早有的那处**） |
+| `frag_total * MAX_PAYLOAD > max_frame_bytes + MAX_PAYLOAD` | `frag.rs:230` | 由 `frag_total` 反推的帧大小上限，防"声明一个巨大帧" |
+| `MAX_PENDING_FRAMES` | `frag.rs:239` | **本次新增**：在拼帧数上限 |
+
+**结论：`frag` 除槽数上限外是干净的。**
+
+### 其余解析入口（同样逐一看过）
+
+| 入口 | 情况 |
+| --- | --- |
+| `wire::parse_line`（TCP 信令，行分隔 JSON） | 返回 `Result`，失败即 `Err`；读侧有单行上限 4 MB |
+| `DeviceInfo::from_packet`（发现包 → 设备） | 输入是**已解析的结构体**（`DiscoverPacket`，由 serde 从 JSON 得到），没有裸字节切片操作 |
+| `hotspot::parse_hostednetwork` / `parse_nmcli_hotspot` | 纯字符串解析，且有"垃圾输入"单测（`parse_hostednetwork_garbage`） |
+| `wire.rs` 的行累积缓冲 | 有上限（见上表 `wire` 一行） |
+
+**共同点：凡是要按"包里的长度字段"切数据的，都做了"实长与声明必须一致"的校验** ——
+而不是"够长就切"。这一条是最关键的区别。
+
 ### 6.1 本机的其它环境事实
 
 - 无交互式桌面会话，所以任何依赖桌面 API 的路径（DXGI 抓屏、GDI、系统输入注入）都无法在本地实测。
