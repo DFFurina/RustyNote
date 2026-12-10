@@ -25,7 +25,9 @@ for line in out.stdout.splitlines():
             break
 if res is None:
     print("!! 解析不出 recount_coverage.py 的合计行")
-    print(out.stdout[-800:])
+    # 用 ascii 化输出：直印可能在 GBK 控制台撞 UnicodeEncodeError，
+    # 那样"出错时脚本自己崩"，反而看不到原因。
+    print(out.stdout[-800:].encode("ascii", "replace").decode("ascii"))
     sys.exit(1)
 
 total, done, part, todo = res

@@ -53,6 +53,10 @@ jobs:
       - name: 文档反证（09 的未实现判定）
         run: python tools/verify_coverage.py
 
+      # 另一个方向：文档里的**覆盖率数字**必须与脚本一致。
+      - name: 覆盖率数字一致性
+        run: python tools/check_coverage_numbers.py
+
       # 编码检查：控制台显示乱码不代表文件坏了，这个脚本才是判据
       - name: 编码检查
         run: python tools/check_encoding.py
