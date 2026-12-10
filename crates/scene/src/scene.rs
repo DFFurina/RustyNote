@@ -2082,12 +2082,12 @@ mod tests {
         assert_ne!(new_ids[0], id, "克隆体必须是新 id，否则撤销会撞车");
         assert_eq!(s.current_page().elements.len(), before + 1);
 
-        // 偏移生效：克隆体的边界应当整体挪了 d
+        // 偏移生效：克隆体的边界应当整体挪了 d（Rect 用 min/max，没有 x/y）
         let sel = s.selection_bounds().expect("克隆后被选中，应能取到边界");
         assert!(
-            (sel.x - (100.0 + 16.0)).abs() < 0.01 && (sel.y - (100.0 + 16.0)).abs() < 0.01,
-            "克隆体应偏移 (16,16)，实际 {:?}",
-            (sel.x, sel.y)
+            (sel.min.x - (100.0 + 16.0)).abs() < 0.01 && (sel.min.y - (100.0 + 16.0)).abs() < 0.01,
+            "克隆体应偏移 (16,16)，实际 min={:?}",
+            (sel.min.x, sel.min.y)
         );
     }
 
