@@ -160,6 +160,12 @@ CI 里产不出 x86_64 的 mac 包。这是环境限制，不是漏了 —— �
 
   说明：`xcap 0.9` 在 Linux 会编译 PipeWire 绑定，其 build.rs 用 pkg-config 找 `libpipewire-0.3`；`openh264-sys2` 在 x86_64 上需要 `nasm`；`wgpu` 依赖 `khronos-egl`（找 `egl.pc`，来自 `libegl1-mesa-dev`），链接期还需要 `libgbm`。
 - 运行期还需图形栈的共享库（`libegl1`、`libgbm1`、`libgl1`、`libgles2`、`libxkbcommon0`、`libxcb*`、`libwayland-client0`），多数桌面发行版自带。
+- **产物的 glibc 基线**：CI 在 `ubuntu-latest`（当前是 24.04 系）上构建，所以二进制
+  **链接的是较新的 glibc**。在更旧的发行版上可能报 `GLIBC_2.xx not found`；
+  **非 glibc 的发行版（Alpine 等 musl 系）不能直接跑**。这两种情况都请**从源码构建**
+  （`cargo build --release`），那是针对本机 libc 原生链接的。
+  （这里不写具体 glibc 版本号：那要跑 `ldd --version` 才知道，而我不在没有验证的情况下
+  写死一个数字。）
 - 自启动：`~/.config/autostart/rustynote.desktop`；休眠抑制：`systemd-inhibit`。
 - 热点：`nmcli`（需要 `NetworkManager` 与支持 AP 模式网卡）。
 
