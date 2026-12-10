@@ -140,13 +140,31 @@ jobs:
         with:
           path: dist
 
+      # 这一步必须**真的断言**，不能只打印。
+      #
+      # 它原来叫「确认产物齐全」，但只 `echo` 了两个计数——**看着有、实际不拦**。
+      # 于是 v0.1.0-test39 发布时 macOS 的 package job 因 runner 排队失败
+      # （"not acquired by Runner of type hosted"），release 照样发出来了，
+      # **只有两个平台的资产，而且没人会知道**——用户会以为这软件没有 macOS 版。
+      #
+      # 期望：1 个 zip（Windows）+ 2 个 tar.gz（macOS / Linux）。
+      # 不齐就让发布失败：宁可暂时没有这个版本，也不要一个静默残缺的版本。
+      # （package job 仍保留 continue-on-error —— 那是为了不让排队问题阻塞其它平台；
+      #   把关放在这里。）
       - name: 确认产物齐全
         run: |
           set -euo pipefail
           find dist -type f | sort
-          echo "--- 统计 ---"
-          echo "zip:      $(find dist -name '*.zip' | wc -l)"
-          echo "tar.gz:   $(find dist -name '*.tar.gz' | wc -l)"
+          zips=$(find dist -name '*.zip' | wc -l)
+          tars=$(find dist -name '*.tar.gz' | wc -l)
+          echo "--- 统计：zip=$zips tar.gz=$tars（期望 1 / 2）---"
+          if [ "$zips" -ne 1 ] || [ "$tars" -ne 2 ]; then
+            echo "::error::产物不齐：期望 1 个 zip + 2 个 tar.gz，实际 $zips + $tars。"
+            echo "通常是有平台的 runner 排队失败（'not acquired by Runner of type hosted'）。"
+            echo "重跑即可：gh run rerun <run-id> --failed"
+            exit 1
+          fi
+          echo "三平台产物齐全"
 
       - name: 发布到 GitHub Release
         uses: softprops/action-gh-release@v2

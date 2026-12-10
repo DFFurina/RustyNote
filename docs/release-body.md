@@ -3,7 +3,43 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test39）：`Ctrl+,` 以前**按了没反应**
+## 这一版（test40）：发布流程会**静默产出残缺的 release**
+
+### 现象
+
+`v0.1.0-test39` 发布后我核对资产，发现**只有 linux 和 windows，没有 macOS**：
+
+```
+X The job was not acquired by Runner of type hosted even after multiple attempts
+macos-latest / package
+```
+
+macOS runner **排队失败**（不是代码问题）。但 `continue-on-error: true`（当初为规避这个排队问题加的）让发布照常进行 —— 于是**产生了一个只有两个平台的 release，而且没人会知道**。用户会以为这软件没有 macOS 版。
+
+### 根因：那一步叫「确认产物齐全」，其实只打印统计
+
+```yaml
+- name: 确认产物齐全
+  run: |
+    echo "zip:    $(find dist -name '*.zip' | wc -l)"      # 只打印
+    echo "tar.gz: $(find dist -name '*.tar.gz' | wc -l)"   # 不断言
+```
+
+**一个 `if` 都没有。**
+
+**这正是我这两轮在查的那类病 —— 出现在我自己的 CI 里**："名字说有检查、实际只是打印"。而且它比业务代码里的同类问题更隐蔽：业务代码有用户会抱怨，**CI 里的假检查只会安静地放行**。
+
+### 改成真的断言
+
+期望 `1 个 zip（Windows）+ 2 个 tar.gz（macOS / Linux）`，不齐就 `exit 1` 并提示重跑命令。
+
+**宁可暂时没有这个版本，也不要一个静默残缺的版本。** package job 仍保留 `continue-on-error`（那是为了不让排队问题阻塞其它平台），把关放在发布这一步。
+
+### 顺带：这次缺的 macOS 资产已经补回来了
+
+重跑失败 job（`gh run rerun --failed`）后三平台齐全 —— 所以 test39 本身是完整的。
+
+## 上一版（test39）：`Ctrl+,` 以前按了没反应
 
 设置面板的快捷键表里写着「**Ctrl+, 设置**」，但 `core.rs` 的 Ctrl 分支里**没有 `','`** —— 它掉进了 `_ => {}`。**按了没反应**，正是这个项目反复吃亏的那类：表是给用户看的承诺，按键分支是实际做的事，**两者没人对着看**。
 
