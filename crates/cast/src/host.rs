@@ -64,6 +64,18 @@ impl Default for HostConfig {
 }
 
 /// 单个已建立会话。
+/// 同时允许的投屏会话数。
+///
+/// **与 `Capabilities::multi_display` 不是一回事** —— 那个能力位说的是「同一台设备
+/// 能不能往多个显示器**分别**投」，而这里是「允许多少台设备**同时**连」。
+///
+/// 早先借 `multi_display` 当这个开关用（`!sessions.is_empty() && !caps.multi_display`），
+/// 于是两件事被绑在一起：**将来把那个位翻开允许分屏投屏，会顺带打开「无限会话」。**
+/// 现在拆开 —— 要放开多设备同时投屏时改这里，而不是去动能力位。
+///
+/// 取 1 是因为当前没有多会话的界面（投屏面板只展示一个连接），不是协议的限制。
+const MAX_SESSIONS: usize = 1;
+
 struct Session {
     device: DeviceInfo,
     out: Sender<MessageBase>,
@@ -420,7 +432,7 @@ fn session_loop(inner: Arc<HostInner>, stream: TcpStream, peer: SocketAddr) {
 
     let code = if req.protocol != PROTOCOL_VERSION {
         reply_code::PROTOCOL_MISMATCH
-    } else if !inner.sessions.read().is_empty() && !inner.cfg.caps.multi_display {
+    } else if inner.sessions.read().len() >= MAX_SESSIONS {
         reply_code::BUSY
     } else {
         match check_pin(inner.cfg.need_pin, &inner.pin_hash, &req.pin) {
