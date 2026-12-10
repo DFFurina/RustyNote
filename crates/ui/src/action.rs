@@ -94,6 +94,12 @@ pub enum UiAction {
     /// true = 深色
     SetTheme(bool),
     SetLangSwap,
+    /// 用系统文件管理器打开数据目录。
+    ///
+    /// 早先设置面板里这个按钮只做 `copy_text(路径)`——注释写着「UiAction 无
+    /// 打开目录项」，而平台层 `shell::open_in_file_manager` 一直存在却无调用方。
+    /// 让用户自己复制路径再去粘贴，不能算「打开」。
+    OpenDataDir,
     ToggleBackground,
     ImportImage,
     Screenshot,

@@ -48,6 +48,8 @@ pub enum AppCmd {
     ImportFile(PathBuf),
     /// 抓一次主显示器屏幕，作为图片元素插到白板（「截图」按钮）。
     CaptureScreen,
+    /// 用系统文件管理器打开某个路径（「打开数据目录」）。
+    OpenPath(String),
     /// 投屏。
     CastStart,
     CastStop,
@@ -558,6 +560,13 @@ impl AppCore {
                 self.cmds.push(AppCmd::RecordStart(dir));
             }
             A::RecordStop => self.cmds.push(AppCmd::RecordStop),
+            A::OpenDataDir => {
+                // 直接开系统文件管理器。原来这里只有「复制路径」，而平台层的
+                // open_in_file_manager 一直没有调用方。
+                self.cmds.push(AppCmd::OpenPath(
+                    rustynote_platform::data_dir().to_string_lossy().to_string(),
+                ));
+            }
             A::Copy => self.copy_selection(),
             A::Cut => {
                 self.copy_selection();

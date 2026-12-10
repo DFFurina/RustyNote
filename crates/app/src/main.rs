@@ -1256,6 +1256,14 @@ impl App {
                         }
                     }
                 }
+                AppCmd::OpenPath(p) => {
+                    // 「打开数据目录」：真的交给系统文件管理器。失败要说出来，
+                    // 不能让按钮看着像生效了。
+                    let path = std::path::Path::new(&p);
+                    if let Err(e) = rustynote_platform::shell::open_in_file_manager(path) {
+                        self.core.toast(format!("打开失败：{e}"));
+                    }
+                }
                 AppCmd::ExportPng(_) => {
                     let filters = vec![rustynote_platform::FileFilter {
                         name: "PNG 图片".into(),

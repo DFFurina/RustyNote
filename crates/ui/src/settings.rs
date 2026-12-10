@@ -90,8 +90,9 @@ fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSt
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let tip = Extra::OpenDataDir.text(lang);
             if ui.button(tip).clicked() {
-                // UiAction 无「打开目录」项：复制路径给用户自行打开。
-                ui.ctx().copy_text(dir.clone());
+                // 真的开系统文件管理器；原来只 copy_text 让用户自己粘路径，
+                // 而平台层的 open_in_file_manager 一直没有调用方。
+                out.push(UiAction::OpenDataDir);
             }
         });
     });
