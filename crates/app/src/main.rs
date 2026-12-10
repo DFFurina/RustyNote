@@ -1961,6 +1961,7 @@ fn build_ui_ctx<'a>(
         present: status.present,
         fullscreen: status.fullscreen,
         settings_open: core.settings_open,
+        restore_last: core.cfg.restore_last,
         recent: core
             .cfg
             .recent

@@ -53,6 +53,8 @@ pub struct UiCtx<'a> {
     /// 传给 UI 的是**已经算好的显示名**，UI 不碰 `PathBuf`——挑文件名、排序、
     /// 裁剪都在 app 侧做完，展示层不该关心路径语义。
     pub recent: Vec<(String, String)>,
+    /// 启动时恢复上次课件（设置面板里的开关）。
+    pub restore_last: bool,
     pub mirror: MirrorPanelState,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -143,7 +145,11 @@ pub struct UiState {
     pub(crate) selected_device: Option<String>,
     pub(crate) host_only: bool,
     pub(crate) auto_quality_local: bool,
-    /// 开机启动（UiAction 无对应项，app 用 `start_on_boot()` 读取并持久化）。
+    /// 开机启动。
+    ///
+    /// 走「UI 改本地状态、app 每帧读回并持久化」这条模式，所以没有对应的
+    /// `UiAction`。**但 app 侧过去一直没读**（`start_on_boot()` 零调用点），
+    /// 于是这个开关也是假的——改完状态没人接，重启就回去了。
     pub(crate) start_on_boot: bool,
 
     qr_cache: Option<(String, Option<TextureHandle>)>,

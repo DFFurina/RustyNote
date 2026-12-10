@@ -124,8 +124,14 @@ fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSt
     widgets::section(ui, t, Extra::StartOnBoot.text(lang));
     let mut boot = st.start_on_boot;
     if widgets::toggle(ui, t, &mut boot, Extra::StartOnBoot.text(lang)) {
-        // UiAction 无「开机启动」项：状态由 app 通过 `start_on_boot()` 读取并持久化。
         st.start_on_boot = boot;
+    }
+    let mut rl = p.restore_last;
+    if widgets::toggle(ui, t, &mut rl, Extra::RestoreLast.text(lang)) {
+        // 走 UiAction 而不是「改本地状态让 app 读回」——后者是 `start_on_boot`
+        // 用的模式，而它有个隐患：UiCtx 每帧从 cfg 生成，UI 改的本地值会被
+        // 下一帧覆盖回去。单一真相源（cfg）更省事，也不会出现「开关弹回原位」。
+        out.push(UiAction::SetRestoreLast(rl));
     }
 
     // ---- 快捷键 ----

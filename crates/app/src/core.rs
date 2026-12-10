@@ -573,6 +573,13 @@ impl AppCore {
                     self.cmds.push(AppCmd::OpenDeck(p));
                 }
             }
+            A::SetRestoreLast(on) => {
+                self.cfg.restore_last = on;
+                // 立刻落盘：这是个「下次启动才生效」的开关，不存的话等于没改。
+                if let Err(e) = self.cfg.save() {
+                    self.toast(format!("设置没保存：{e}"));
+                }
+            }
             A::Copy => self.copy_selection(),
             A::Cut => {
                 self.copy_selection();

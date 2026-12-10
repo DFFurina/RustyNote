@@ -105,6 +105,8 @@ pub enum UiAction {
     /// 配置里一直存着 `recent: Vec<PathBuf>`（上限 12），但 `crates/ui` 里
     /// 搜不到 `recent`——存了没人看。这里把它接上。
     OpenRecent(usize),
+    /// 启动时是否恢复上次课件（设置面板的开关）。
+    SetRestoreLast(bool),
     ToggleBackground,
     ImportImage,
     Screenshot,
