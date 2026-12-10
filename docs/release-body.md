@@ -3,7 +3,53 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test45）：删掉一个**没人用的依赖**，并更正 06 文档四处与代码不符
+## 这一版（test46）：结掉剖析文档里两处「**待查明**」
+
+`03-投屏链路剖析.md` 在两处**自己承认没吃透**：
+
+- §2.3「`801/803/811/...` 究竟是什么（**主 agent 待查明项**）」
+- §5.1「`receiveInviteTimeStamp` … 本地类未实现 → **未确定/疑为预留**」
+
+objective 要的"完整探测、吃透"，**卡住的就是这些地方**。而反编译产物一直在仓库里（`decompiled/`），缺的只是回头查一次。
+
+### §2.3 查明：8xx/9xx 每条都有名字
+
+在 `MobileId.cs`（182 行）里找到**权威清单**：
+
+| ID | 常量 | 业务 |
+| --- | --- | --- |
+| 801 / 803 | `RequestMirrorStart` / `NotifyMirrorStop` | 投屏起停 |
+| 811 / 813 | `RequestCameraStart` / `NotifyCameraStop` | 摄像头（实物展台） |
+| 821 / 855 | `NotifyOrientationChange` / `NotifyRtcOrientationChange` | 方向变化 |
+| 831 / 833 | `RequestAirplayStart` / `NotifyAirplayStop` | 投屏通道起停 |
+| 853 | `AudioAdjustmentFromMobile` | 手机端音量 |
+| **851 / 951 / 952 / 955 / 956** | 网络信息请求与应答 | ← **完整家族，原分析只提到 8xx** |
+| **711–716** | RTC 起停 + **ICE 候选交换** | ← 对应 RustyNote 协议里留空的 `CandidateSet` |
+| **721** | `RequestOrientationChanged` | 方向变更请求 |
+
+**两条更正**：
+
+1. 原写「`MobileMessageID` 只到 726」—— 那句话在**它自己的范围**内是对的（mirror 那个 DLL 里的类确实到 726）。但 8xx/9xx **不在那个类里**：它们定义在 `MobileLessons` 的 `MobileId` 里，**编到 956**。原分析把"镜像进程没定义"误读成了"整个协议没定义"。
+2. 原推测需"反汇编 IL 常量或抓真实流量" —— **不必**：产物里保留着**源码形态**的常量定义与 `[MobileMessage(N)]` 标注，直接可读。
+
+**对 RustyNote 的启示**：`951/952`（手机问、PC 答的地址交换）说明原软件的"离线直连"**不是广播发现** —— 与 RustyNote 用组播 + `--host <IP>` 的**路子不同，解决同一个问题**。
+
+### §5.1 查明：那个字段有写入点
+
+原判「无本地写入点 → 疑为预留」**是错的**：
+
+```csharp
+// RtcMessageRegister.cs:400
+_receiveInviteTimeStamp = System.DateTime.Now.ToString("HH:mm:ss.fff");
+```
+
+原分析只看了 `:969` 那份产物，那是**同一个类的另一份输出**。顺带拿到格式：**`HH:mm:ss.fff` 字符串，不是时间戳数字**。
+
+### 为什么值得单独说
+
+它们不是"文档写错细节"，而是**文档明说"这里我不确定"**。**答案一直躺在仓库里，缺的只是回头查一次。**
+
+## 上一版（test45）：删掉没人用的 `mdns-sd`
 
 ### 起因：两份文档对同一个事实说法不同
 
