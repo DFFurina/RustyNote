@@ -2525,7 +2525,8 @@ mod tests {
         let mut c = core();
         // 没有选中图片时不能说「翻了」——要么翻成功，要么说明只对图片有效
         c.apply_one(UiAction::FlipVertical);
-        let toast = c.toast.clone().unwrap_or_default();
+        // toast 是 (消息, 剩余秒数)，取消息
+        let toast = c.toast.clone().map(|(m, _)| m).unwrap_or_default();
         assert!(
             !toast.is_empty(),
             "翻转失败时应有提示，而不是静默什么都不做"
@@ -2552,7 +2553,7 @@ mod tests {
     fn about_reports_the_version() {
         let mut c = core();
         c.apply_one(UiAction::About);
-        let toast = c.toast.clone().unwrap_or_default();
+        let toast = c.toast.clone().map(|(m, _)| m).unwrap_or_default();
         assert!(
             toast.contains(rustynote_foundation::VERSION),
             "「关于」应报出版本号，实际 {toast:?}"
