@@ -83,8 +83,10 @@ bash scripts/build.sh release                      # macOS / Linux
 | `rnote export <file.rnote> <dir>` | 导出每页 PNG 与整本 PDF（PDF 内嵌自研 JPEG） | 输出目录 |
 | `rnote to-png <file.rnote> <out.png>` | 只导出第一页 PNG | 输出文件 |
 | `rnote cast-host` | 作为接收端起一个无界面投屏服务（广播自身、校验配对码、收媒体并解码） | `--no-pin`、`--quality <档>`、`--seconds N` |
-| `rnote cast-client <设备ID\|--first>` | 作为发送端投屏到指定设备；`--first` 连第一台发现到的设备 | `--pin <配对码>`、`--quality <档>`、`--seconds N`、`--source test` |
+| `rnote cast-client <设备ID\|--first>` | 作为发送端投屏到指定设备；`--first` 连第一台发现到的设备 | `--pin <配对码>`、`--quality <档>`、`--seconds N`、`--source test`、**`--host <IP>`（直连，见下）** |
 | `rnote hotspot <on\|off\|status>` | 离线热点开关（Windows netsh / macOS 共享 / Linux nmcli） | `--ssid S`、`--pass P` |
+
+**`--host <IP>` 是离线投屏的最后一道保险。** 走它时**完全不启动设备发现**——教室 WiFi 常把多播/广播关掉，那种网络里设备列表是空的，但**只要知道对方 IP 就能直连**（信令与媒体端口是协议固定的，所以一个地址就够）。`rnote doctor` 会打印组播是否可用；**组播不可用不代表投屏不可用，只是必须手输 IP**。
 
 ```bash
 # 例：先确认网络是否支持组播、热点是否可用
