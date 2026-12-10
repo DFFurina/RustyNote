@@ -358,7 +358,7 @@ mod tests {
         // 关键诊断：若包被大量判非法，bad 会逼近 rounds —— 那说明问题在**包格式**，
         // 而不是上限逻辑。这条断言把两种原因分开。
         assert!(
-            r.bad() < rounds / 2,
+            r.bad() < (rounds / 2) as u64,
             "不该有一半以上包被判非法（bad={} rounds={rounds} pending={pending}）",
             r.bad()
         );
