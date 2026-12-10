@@ -87,7 +87,7 @@ fn probe_enbx(path: &std::path::Path) -> i32 {
 /// 一直没测过——所以这里把常见的重活各压一遍，打印一行机器可解析的数：
 ///
 /// ```text
-/// [bench] shape_us=.. table_us=.. mindmap_us=.. undo_us=.. redo_us=.. png_ms=.. pdf_ms=.. save_ms=.. load_ms=..
+/// [bench] shape_ms=.. table_ms=.. mindmap_ms=.. undo_ms=.. redo_ms=.. png_ms=.. pdf_ms=.. save_ms=.. load_ms=..
 /// ```
 ///
 /// 不建窗口：要测的是模型与序列化，而渲染那半有 GPU、另有 GUI 自测覆盖。
@@ -122,7 +122,7 @@ fn bench_interaction(rounds: u32) -> i32 {
             None,
         );
     }
-    let shape_us = per(t.elapsed(), rounds);
+    let shape_ms = per(t.elapsed(), rounds);
 
     // 2) 表格（一次 with_page_change 里塞 rows*cols 个格子）
     let t = std::time::Instant::now();
@@ -133,7 +133,7 @@ fn bench_interaction(rounds: u32) -> i32 {
         Rgba::BLACK,
         1.0,
     );
-    let table_us = once(t.elapsed());
+    let table_ms = once(t.elapsed());
 
     // 3) 思维导图（RoundRect 节点 + 连接线）
     let t = std::time::Instant::now();
@@ -143,19 +143,19 @@ fn bench_interaction(rounds: u32) -> i32 {
         Rgba::BLACK,
         Some(Rgba::WHITE),
     );
-    let mindmap_us = once(t.elapsed());
+    let mindmap_ms = once(t.elapsed());
 
     // 4) 撤销 / 重做（每次都是整条历史的头部操作）
     let t = std::time::Instant::now();
     for _ in 0..rounds {
         let _ = scene.undo();
     }
-    let undo_us = per(t.elapsed(), rounds);
+    let undo_ms = per(t.elapsed(), rounds);
     let t = std::time::Instant::now();
     for _ in 0..rounds {
         let _ = scene.redo();
     }
-    let redo_us = per(t.elapsed(), rounds);
+    let redo_ms = per(t.elapsed(), rounds);
 
     // 5) 导出（PNG / PDF）与存盘、读回
     let dir = std::env::temp_dir().join(format!("rn_bench_{}", std::process::id()));
@@ -184,10 +184,10 @@ fn bench_interaction(rounds: u32) -> i32 {
     let load_ms = t.elapsed().as_secs_f64() * 1000.0;
 
     println!(
-        "[bench] rounds={rounds} shape_us={shape_us:.1} table_us={table_us:.0} \
-         mindmap_us={mindmap_us:.0} undo_us={undo_us:.1} redo_us={redo_us:.1} \
-         png_ms={png_ms:.1}({png_kb}KB) pdf_ms={pdf_ms:.1} save_ms={save_ms:.1}({file_kb}KB) \
-         load_ms={load_ms:.1}"
+        "[bench] rounds={rounds} shape_ms={shape_ms:.4} table_ms={table_ms:.3} \
+         mindmap_ms={mindmap_ms:.3} undo_ms={undo_ms:.4} redo_ms={redo_ms:.4} \
+         png_ms={png_ms:.2}({png_kb}KB) pdf_ms={pdf_ms:.2} save_ms={save_ms:.2}({file_kb}KB) \
+         load_ms={load_ms:.2}"
     );
     let ok = png.is_ok() && pdf.is_ok() && saved.is_ok() && loaded.is_ok();
     if !ok {
