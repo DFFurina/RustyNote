@@ -47,6 +47,12 @@ jobs:
       - name: 编码检查
         run: python tools/check_encoding.py
 
+      # 三平台对等：objective 要求「三平台均可」，而这一层最容易含糊过去
+      # （能编译 ≠ 能用）。某平台少实现一个函数、或新增函数时漏掉某一台，
+      # 都会在这里红。
+      - name: 三平台对等（platform/sys 接口）
+        run: python tools/audit_platform_parity.py
+
   build-test:
     name: ${{ matrix.os }} / build + test
     runs-on: ${{ matrix.os }}
