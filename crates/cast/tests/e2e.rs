@@ -23,6 +23,9 @@ fn host_cfg() -> HostConfig {
         media_port: 0,
         discovery_port: 0,
         need_pin: true,
+        // e2e 里有 `client.send_input(...)` 的用例，所以要开着——关掉的话
+        // 宿主会在网络层回绝，那条用例就测不到「接受路径」了。
+        allow_remote_input: true,
         caps: Capabilities::lan_default(),
         quality: QualityPreset::Medium.profile(),
         network: String::new(),
