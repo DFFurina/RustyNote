@@ -394,7 +394,11 @@ fn main() {
         _ => rustynote_scene::Scene::new(),
     };
 
-    let ui = rustynote_ui::UiState::new(cfg.lang, cfg.dark);
+    let mut ui = rustynote_ui::UiState::new(cfg.lang, cfg.dark);
+    // 开机自启的真相源是**系统状态**（注册表 / LaunchAgent），不是配置。
+    // 启动时同步一次即可：之后用户在设置里改，`UiState` 自己会更新本地值。
+    // （不每帧读——那是查注册表/文件，没必要。）
+    ui.set_start_on_boot(rustynote_platform::autostart_enabled());
     // 自测模式下固定窗口尺寸：CI 的 xvfb 上全屏行为不一定可靠，
     // 而且固定尺寸让画布区域可预期。
     if smoke_dir.is_some() {

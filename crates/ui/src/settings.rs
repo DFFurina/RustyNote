@@ -124,7 +124,9 @@ fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSt
     widgets::section(ui, t, Extra::StartOnBoot.text(lang));
     let mut boot = st.start_on_boot;
     if widgets::toggle(ui, t, &mut boot, Extra::StartOnBoot.text(lang)) {
-        st.start_on_boot = boot;
+        // 发出去给 app 写系统态。以前这里只改本地值，而 app 侧从不读回
+        // （`start_on_boot()` 零调用点）——按下去看着有反应，重启就回去了。
+        out.push(UiAction::SetStartOnBoot(boot));
     }
     let mut rl = p.restore_last;
     if widgets::toggle(ui, t, &mut rl, Extra::RestoreLast.text(lang)) {

@@ -109,6 +109,11 @@ pub enum UiAction {
     SetRestoreLast(bool),
     /// 克隆当前选区（带一点偏移，不叠在原处）。
     Clone,
+    /// 开机自启（写系统态：注册表 / LaunchAgent）。
+    ///
+    /// 真相源是**系统状态**而不是配置，所以这里没有对应的 cfg 字段；
+    /// 面板上那个开关的值由 app 每帧从 `autostart_enabled()` 同步下来。
+    SetStartOnBoot(bool),
     ToggleBackground,
     ImportImage,
     Screenshot,

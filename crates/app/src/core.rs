@@ -588,6 +588,13 @@ impl AppCore {
                 }
                 self.cmds.push(AppCmd::Redraw);
             }
+            A::SetStartOnBoot(on) => {
+                // 写系统态。失败要说出来——这个开关以前只改 UI 本地状态、
+                // app 从不读回，等于假开关。
+                if let Err(e) = rustynote_platform::set_autostart(on) {
+                    self.toast(format!("开机自启设置失败：{e}"));
+                }
+            }
             A::Copy => self.copy_selection(),
             A::Cut => {
                 self.copy_selection();
@@ -1800,6 +1807,8 @@ impl AppCore {
                         'y' => self.apply_one(UiAction::Redo),
                         'a' => self.scene.select_all(),
                         'c' => self.copy_selection(),
+                        // Ctrl+D：克隆。和「更多」菜单里那项同一个动作。
+                        'd' => self.apply_one(UiAction::Clone),
                         'x' => self.apply_one(UiAction::Cut),
                         'v' => self.apply_one(UiAction::Paste),
                         's' => self.apply_one(if mods.shift {

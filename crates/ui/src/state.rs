@@ -273,6 +273,14 @@ impl UiState {
         self.start_on_boot
     }
 
+    /// 由 app 每帧同步系统里的真实开机自启状态。
+    ///
+    /// 这个值不来自配置：真相源是注册表 / LaunchAgent，所以要主动同步，
+    /// 否则面板会一直显示 `UiState::new()` 里写死的那个 `false`。
+    pub fn set_start_on_boot(&mut self, on: bool) {
+        self.start_on_boot = on;
+    }
+
     pub fn set_host_info(&mut self, name: Option<String>, ip: Option<String>, port: u16) {
         self.host_info = HostInfo { name, ip, port };
     }
