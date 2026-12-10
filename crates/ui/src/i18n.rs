@@ -423,6 +423,10 @@ pub enum Extra {
     Importing,
     DataDir,
     OpenDataDir,
+    /// 「最近打开」小节标题。
+    RecentFiles,
+    /// 「最近打开」为空时的占位文案。
+    RecentNone,
     Shortcuts,
     StartOnBoot,
     Custom,
@@ -520,6 +524,8 @@ impl Extra {
             Extra::Importing => "导入中",
             Extra::DataDir => "数据目录",
             Extra::OpenDataDir => "打开",
+            Extra::RecentFiles => "最近打开",
+            Extra::RecentNone => "还没有打开过课件",
             Extra::Shortcuts => "快捷键",
             Extra::StartOnBoot => "开机启动",
             Extra::Custom => "自定义",
@@ -606,6 +612,8 @@ impl Extra {
             Extra::Importing => "Importing",
             Extra::DataDir => "Data directory",
             Extra::OpenDataDir => "Open",
+            Extra::RecentFiles => "Recent",
+            Extra::RecentNone => "Nothing opened yet",
             Extra::Shortcuts => "Shortcuts",
             Extra::StartOnBoot => "Start on boot",
             Extra::Custom => "Custom",

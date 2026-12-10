@@ -567,6 +567,12 @@ impl AppCore {
                     rustynote_platform::data_dir().to_string_lossy().to_string(),
                 ));
             }
+            A::OpenRecent(idx) => {
+                // 索引由 UI 按显示顺序给出；越界就当没点（列表可能刚被裁剪过）。
+                if let Some(p) = self.cfg.recent.get(idx).cloned() {
+                    self.cmds.push(AppCmd::OpenDeck(p));
+                }
+            }
             A::Copy => self.copy_selection(),
             A::Cut => {
                 self.copy_selection();

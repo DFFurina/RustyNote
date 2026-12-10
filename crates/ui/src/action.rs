@@ -100,6 +100,11 @@ pub enum UiAction {
     /// 打开目录项」，而平台层 `shell::open_in_file_manager` 一直存在却无调用方。
     /// 让用户自己复制路径再去粘贴，不能算「打开」。
     OpenDataDir,
+    /// 打开「最近打开」里的第 idx 项（索引对应当前列表顺序）。
+    ///
+    /// 配置里一直存着 `recent: Vec<PathBuf>`（上限 12），但 `crates/ui` 里
+    /// 搜不到 `recent`——存了没人看。这里把它接上。
+    OpenRecent(usize),
     ToggleBackground,
     ImportImage,
     Screenshot,

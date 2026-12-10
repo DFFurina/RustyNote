@@ -48,6 +48,11 @@ pub struct UiCtx<'a> {
     /// （之前 ui 自己拿 `self.settings_open` 当条件，而没人能设它，
     /// 结果是齿轮、Ctrl+, 、语言全部点了没反应。）
     pub settings_open: bool,
+    /// 「最近打开」列表：`(显示名, 完整路径)`，最近的在最前。空表示没有。
+    ///
+    /// 传给 UI 的是**已经算好的显示名**，UI 不碰 `PathBuf`——挑文件名、排序、
+    /// 裁剪都在 app 侧做完，展示层不该关心路径语义。
+    pub recent: Vec<(String, String)>,
     pub mirror: MirrorPanelState,
     pub can_undo: bool,
     pub can_redo: bool,

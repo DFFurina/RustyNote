@@ -77,6 +77,29 @@ fn body(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut UiSt
         }
     });
 
+    // ---- 最近打开 ----
+    //
+    // 配置里一直存着这张表（上限 12），但 ui 里搜不到 `recent`——存了没人看。
+    // 这里把它列出来，点了直接开。路径语义（挑文件名、排序、裁剪）都在 app 侧
+    // 做完，这里只拿现成的显示名。
+    widgets::section(ui, t, Extra::RecentFiles.text(lang));
+    if p.recent.is_empty() {
+        ui.label(
+            RichText::new(Extra::RecentNone.text(lang))
+                .color(t.fg_dim)
+                .size(t.font_small),
+        );
+    } else {
+        for (i, (name, path)) in p.recent.iter().enumerate() {
+            let resp = ui
+                .button(RichText::new(name).size(t.font_small))
+                .on_hover_text(path);
+            if resp.clicked() {
+                out.push(UiAction::OpenRecent(i));
+            }
+        }
+    }
+
     // ---- 数据目录 ----
     widgets::section(ui, t, Extra::DataDir.text(lang));
     ui.horizontal(|ui| {

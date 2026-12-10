@@ -1961,6 +1961,18 @@ fn build_ui_ctx<'a>(
         present: status.present,
         fullscreen: status.fullscreen,
         settings_open: core.settings_open,
+        recent: core
+            .cfg
+            .recent
+            .iter()
+            .map(|p| {
+                let name = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.to_string_lossy().to_string());
+                (name, p.to_string_lossy().to_string())
+            })
+            .collect(),
         mirror,
         can_undo: status.can_undo,
         can_redo: status.can_redo,
