@@ -41,10 +41,23 @@ pub struct CastSnapshot {
     pub role: CastRole,
 }
 
+impl Drop for CastBridge {
+    /// 退出（含 panic 展开）时一定要把休眠抑制撤掉。
+    ///
+    /// Linux 那条是 `systemd-inhibit` **子进程**，程序非正常退出时可能残留 ——
+    /// 那会让整机一直不休眠，比"投屏时断了"更难查。
+    fn drop(&mut self) {
+        if self.sleep_inhibited {
+            let _ = rustynote_platform::shell::prevent_sleep(false);
+        }
+    }
+}
+
 impl Default for CastSnapshot {
     fn default() -> Self {
         Self {
             state: MirrorState::Idle,
+            sleep_inhibited: false,
             pin: String::new(),
             quality: QualityPreset::High,
             auto_quality: true,
@@ -108,6 +121,8 @@ impl Default for BridgeConfig {
 
 /// 投屏桥。
 pub struct CastBridge {
+    /// 当前是否已抑制系统休眠。用于幂等：状态没变就不必重复起子进程。
+    sleep_inhibited: bool,
     cfg: BridgeConfig,
     snap: CastSnapshot,
     host: Option<CastHost>,
@@ -185,6 +200,30 @@ impl CastBridge {
         &self.snap
     }
 
+    /// 按当前状态同步"抑制休眠"：**只有真正在投流时才抑制**。
+    ///
+    /// 原语一直在 `platform::shell::prevent_sleep`，但此前 **app 层一次都没调** ——
+    /// 投屏期间电脑照常休眠，**流直接断**（笔记本尤其明显）。
+    ///
+    /// 幂等：用一个字段记住当前状态，避免每帧都去起子进程。
+    fn sync_sleep_inhibit(&mut self) {
+        let want = matches!(
+            self.snap.state,
+            MirrorState::Streaming | MirrorState::Degraded
+        );
+        if want == self.sleep_inhibited {
+            return;
+        }
+        match rustynote_platform::shell::prevent_sleep(want) {
+            Ok(()) => {
+                self.sleep_inhibited = want;
+                log::info!("投屏：休眠抑制 -> {}", want);
+            }
+            // 失败不影响投屏本身，只记一条。不吞成静默。
+            Err(e) => log::warn!("投屏：切换休眠抑制失败 {}", e),
+        }
+    }
+
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let mut v: Vec<DeviceInfo> = self.devices.values().cloned().collect();
         v.sort_by(|a, b| {
@@ -231,6 +270,7 @@ impl CastBridge {
             }
             Err(e) => {
                 self.snap.state = MirrorState::Failed;
+                self.sync_sleep_inhibit();
                 let msg = format!("投屏服务启动失败：{e}");
                 self.snap.error = Some(msg.clone());
                 Err(msg)
@@ -309,6 +349,7 @@ impl CastBridge {
         };
         c.start_mirror(source, q).map_err(|e| e.to_string())?;
         self.snap.state = MirrorState::Streaming;
+        self.sync_sleep_inhibit();
         Ok(())
     }
 
@@ -325,6 +366,7 @@ impl CastBridge {
         self.devices.clear();
         self.stats.clear();
         self.snap.state = MirrorState::Idle;
+        self.sync_sleep_inhibit();
         self.snap.connected = None;
         self.snap.stats = None;
         self.snap.preview = None;
@@ -477,6 +519,7 @@ impl CastBridge {
                 }
                 CastEvent::StateChanged(s) => {
                     self.snap.state = s;
+                    self.sync_sleep_inhibit();
                 }
                 CastEvent::Frame(f) => {
                     // 投屏流录制：**每帧都喂**。
