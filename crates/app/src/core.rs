@@ -2930,8 +2930,15 @@ mod tests {
         // 按了没反应。这个测试把它钉住：表说了的，按键就得真有。
         let mut c = core();
         assert!(!c.settings_open, "设置面板初始应是关的");
+        // **不能只设 `ctrl`**：这一路的判据是 `Mods::command()`，而它在两个平台上
+        // 是不同的物理键（Windows/Linux 是 Ctrl，macOS 是 Command）。
+        // 只设 ctrl 在 macOS 上跑不通——CI 真的红过一次。
         let mut mods = Mods::none();
-        mods.ctrl = true;
+        if cfg!(target_os = "macos") {
+            mods.meta = true;
+        } else {
+            mods.ctrl = true;
+        }
         c.handle_input(InputEvent::Key {
             key: Key::Char(','),
             pressed: true,
