@@ -588,6 +588,45 @@ impl AppCore {
                 }
                 self.cmds.push(AppCmd::Redraw);
             }
+            A::InsertCastFrame => {
+                // 拿完整帧（桥接层留的那份），不是 320px 预览缩略图——
+                // 缩略图铺上去太糊，圈画时看不清。
+                let frame = self.cast.snapshot().last_frame.clone();
+                let Some((w, h, px)) = frame else {
+                    self.toast("还没有收到投屏画面");
+                    return;
+                };
+                let bmp = match rustynote_scene::Bitmap::new(w, h, px) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.toast(format!("这帧用不了：{e}"));
+                        return;
+                    }
+                };
+                let bytes = match bmp.encode_png() {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.toast(format!("编码失败：{e}"));
+                        return;
+                    }
+                };
+                let area = self.view.visible_world();
+                let (iw, ih) = (w.max(1) as f32, h.max(1) as f32);
+                let scale = (area.width() * 0.8 / iw)
+                    .min(area.height() * 0.8 / ih)
+                    .min(1.0);
+                let rect = rustynote_foundation::Rect::from_center(
+                    area.center(),
+                    rustynote_foundation::Size::new(iw * scale, ih * scale),
+                );
+                match self.scene.add_image_bytes(&bytes, rect) {
+                    Ok(_) => {
+                        self.after_doc_change();
+                        self.toast("投屏画面已铺到白板，可以直接批注");
+                    }
+                    Err(e) => self.toast(format!("插入失败：{e}")),
+                }
+            }
             A::SetStartOnBoot(on) => {
                 // 写系统态。失败要说出来——这个开关以前只改 UI 本地状态、
                 // app 从不读回，等于假开关。

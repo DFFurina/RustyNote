@@ -433,6 +433,8 @@ pub enum Extra {
     RestoreLast,
     /// 更多菜单：克隆选区。
     Clone,
+    /// 投屏面板：把收到的那一帧铺到白板上。
+    InsertCastFrame,
     Custom,
     Width,
     CancelExport,
@@ -534,6 +536,7 @@ impl Extra {
             Extra::StartOnBoot => "开机启动",
             Extra::RestoreLast => "启动时恢复上次课件",
             Extra::Clone => "克隆一份",
+            Extra::InsertCastFrame => "铺到白板",
             Extra::Custom => "自定义",
             Extra::Width => "线宽",
             Extra::CancelExport => "取消导出",
@@ -624,6 +627,7 @@ impl Extra {
             Extra::StartOnBoot => "Start on boot",
             Extra::RestoreLast => "Reopen last deck at startup",
             Extra::Clone => "Duplicate",
+            Extra::InsertCastFrame => "Put on board",
             Extra::Custom => "Custom",
             Extra::Width => "Width",
             Extra::CancelExport => "Cancel export",

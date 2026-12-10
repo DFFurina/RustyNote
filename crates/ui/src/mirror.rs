@@ -559,6 +559,21 @@ pub fn show(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput, st: &mut 
                     );
                 }
             }
+            // 把画面搬上白板。原软件的投屏有独立全屏窗口，我们没有第二窗口；
+            // 但「铺到白板上」反而更贴近课堂用法——老师要的是能在画面上圈画。
+            // 没有帧时按钮禁用（别做个按了没反应的按钮）。
+            if widgets::text_btn(
+                ui,
+                t,
+                Extra::InsertCastFrame.text(lang),
+                false,
+                p.mirror.preview.is_some(),
+                Extra::InsertCastFrame.text(lang),
+            )
+            .clicked()
+            {
+                out.push(UiAction::InsertCastFrame);
+            }
 
             // ---- 底部动作：网络诊断 ----
             ui.add_space(t.gap);

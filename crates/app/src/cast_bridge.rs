@@ -31,6 +31,10 @@ pub struct CastSnapshot {
     pub stats: Option<StatsReport>,
     pub packet_loss_hint: Option<String>,
     pub preview: Option<(u32, u32, Vec<u8>)>,
+    /// **最新一帧的完整分辨率**（预览那份是缩略图，铺到白板上太糊）。
+    ///
+    /// 只留一帧是有意的：投屏是连续流，留历史没有意义，只占内存。
+    pub last_frame: Option<(u32, u32, Vec<u8>)>,
     pub hotspot: Option<HotspotInfo>,
     pub error: Option<String>,
     pub local_ips: Vec<String>,
@@ -51,6 +55,7 @@ impl Default for CastSnapshot {
             stats: None,
             packet_loss_hint: None,
             preview: None,
+            last_frame: None,
             hotspot: None,
             error: None,
             local_ips: Vec::new(),
@@ -318,6 +323,7 @@ impl CastBridge {
         self.snap.connected = None;
         self.snap.stats = None;
         self.snap.preview = None;
+        self.snap.last_frame = None;
         self.snap.pin.clear();
     }
 
@@ -440,6 +446,8 @@ impl CastBridge {
                         .map(|(w, h, _)| (*w as u64 * *h as u64) < 64 * 1024)
                         .unwrap_or(true)
                     {
+                        // 完整帧留一份，供「铺到白板」用（缩略图只能看，铺上去太糊）
+                        self.snap.last_frame = Some((f.width, f.height, f.pixels.clone()));
                         if let Some((w, h, px)) = thumb_rgba(&f.pixels, f.width, f.height, 320) {
                             self.snap.preview = Some((w, h, px))
                         }
