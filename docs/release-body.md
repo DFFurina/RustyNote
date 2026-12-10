@@ -3,7 +3,31 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test29）：补测试，并写明另外几个为什么**不**测
+## 这一版（test30）：补接线层测试 —— 内核有测试，不等于按钮通
+
+写了个脚本把 `UiAction` 的 **84 个变体逐个查**了一遍「有没有在测试里出现过」，结果 **50 个从未出现**（判定很粗，很多是间接走 `apply_one`，但确实暴露了一批我做的功能没测）。
+
+### 关键发现
+
+`scene.rs` 里**已经有**表格测试（`table_add_and_remove_row`、`table_wont_shrink_below_one_row` …）—— 所以「内核能增删行列」是**验过的**。
+
+但我这几版加的是**接线**：`UiAction::AddTableRow` → `table_shape` → `scene.add_table_row`。**这一层从来没测过。**
+
+**内核有测试，不等于按钮通。** 这恰恰是这个项目反复吃亏的地方 ——"看着有、按了没反应"。
+
+### 补了 5 个（都是接线层）
+
+| 测试 | 验什么 |
+| --- | --- |
+| `table_actions_reach_the_scene` | 3×3 表格 → 加行/加列/减列，**断言元素数真的变** |
+| `flip_vertical_toasts_when_selection_is_not_an_image` | 翻不动时要有提示，不静默 |
+| `open_recent_out_of_range_is_harmless` | **索引越界不 panic、不打开任何东西** |
+| `about_reports_the_version` | toast 里**真的含版本号** |
+| `italic_and_underline_toggle_the_default_style` | 改的是默认样式那条路 |
+
+**这 5 个全过了** —— 也就是说这几个按钮**确实通**，不是我以为它通。
+
+## 上一版（test29）：补测试，并写明另外几个为什么**不**测
 
 查了一遍这几版加的功能，**5 个没有测试**：`OpenDataDir` / `SetStartOnBoot` / `SetRestoreLast` / `InsertCastFrame` / `set_record_stream`。
 
