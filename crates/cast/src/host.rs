@@ -35,6 +35,13 @@ pub struct HostConfig {
     pub media_port: u16,
     pub discovery_port: u16,
     pub need_pin: bool,
+    /// 是否接受对端发来的反向控制（按键/指针）。
+    ///
+    /// 早先这个开关只活在 app 侧的快照里：`cast` 全 crate 搜不到它，
+    /// `host` 收到 `REMOTE_INPUT` 照样解析并发事件，靠桥接层再拦一道。
+    /// 用户在界面上关掉它是生效的（桥接层确实不转发），但**在网络层**含义不明：
+    /// 对端不知道被拒，会一直发。放到这里之后 cast 侧可以直接回绝并告知。
+    pub allow_remote_input: bool,
     pub caps: Capabilities,
     pub quality: QualityProfile,
     pub network: String,
@@ -48,6 +55,7 @@ impl Default for HostConfig {
             media_port: DEFAULT_MEDIA_PORT,
             discovery_port: DEFAULT_DISCOVERY_PORT,
             need_pin: true,
+            allow_remote_input: true,
             caps: Capabilities::lan_default(),
             quality: QualityProfile::default(),
             network: String::new(),
@@ -78,6 +86,11 @@ struct HostInner {
     announce: Arc<RwLock<Option<DiscoverPacket>>>,
     stop: Arc<AtomicBool>,
     screen: (u32, u32),
+    /// 反向控制开关的**运行时可改**副本。
+    ///
+    /// `cfg` 是启动时定下的、之后只读，而用户可能在投屏过程中关掉这个开关——
+    /// 所以真正被读的是这份原子量，`cfg` 里那个只当初始值。
+    allow_remote_input: Arc<AtomicBool>,
 }
 
 /// 接收端（教师电脑）。
@@ -145,6 +158,7 @@ impl CastHost {
             announce: announce.clone(),
             stop: stop.clone(),
             screen,
+            allow_remote_input: Arc::new(AtomicBool::new(cfg.allow_remote_input)),
         });
 
         let disc = Discovery::start(
@@ -213,6 +227,20 @@ impl CastHost {
     /// 本机配对码。
     pub fn pin(&self) -> &str {
         &self.inner.pin_plain
+    }
+
+    /// 运行中开关反向控制。
+    ///
+    /// 关掉之后，对端再发 `REMOTE_INPUT` 会在**网络层被回绝**（并收到
+    /// `REMOTE_INPUT_REPLY {accepted:false, reason:"disabled"}`），
+    /// 不再产生任何事件——而不是收下来再靠上层丢掉。
+    pub fn set_allow_remote_input(&self, on: bool) {
+        self.inner.allow_remote_input.store(on, Ordering::SeqCst);
+    }
+
+    /// 当前是否接受反向控制。
+    pub fn allow_remote_input(&self) -> bool {
+        self.inner.allow_remote_input.load(Ordering::SeqCst)
     }
 
     /// 设置画质并下发给所有会话。
@@ -626,8 +654,16 @@ fn handle_incoming(inner: &Arc<HostInner>, dev_id: &str, m: MessageBase) -> bool
             true
         }
         msg::REMOTE_INPUT => {
+            // 开关**在网络层就生效**，而不是收下来再由上层丢：省掉无谓的解析与
+            // 事件，也让对端知道自己被拒（原来 `REMOTE_INPUT_REPLY` 没人回过）。
+            if !inner.allow_remote_input.load(Ordering::SeqCst) {
+                reply_remote(&inner, src.ip(), false, "disabled");
+                return true;
+            }
             if let Ok(input) = m.parse_body::<RemoteInput>() {
                 inner.bus.emit(CastEvent::RemoteInput(input));
+                // 接受了也回一句：对端才确认自己发的键真的生效了。
+                reply_remote(&inner, src.ip(), true, "");
             }
             true
         }
@@ -726,6 +762,26 @@ fn media_loop(inner: Arc<HostInner>, sock: Option<Arc<UdpSocket>>) {
     }
 }
 
+/// 给某个来源 IP 回一句 `REMOTE_INPUT_REPLY`。
+///
+/// 这条消息之前在协议里有常量、却**从来没人发过**（对端发完反向控制只能靠猜）。
+/// 现在接受与拒绝都回一句，对端能区分「生效了」和「被关了」。
+fn reply_remote(inner: &Arc<HostInner>, ip: IpAddr, accepted: bool, reason: &str) {
+    let Ok(r) = MessageBase::of(
+        msg::REMOTE_INPUT_REPLY,
+        &serde_json::json!({"accepted": accepted, "reason": reason}),
+    ) else {
+        return;
+    };
+    let s = inner.sessions.read();
+    for sess in s.values() {
+        if sess.device.addr == ip {
+            let _ = sess.out.send(r);
+            return;
+        }
+    }
+}
+
 fn request_keyframe_from(inner: &Arc<HostInner>, ip: IpAddr) {
     let sessions = inner.sessions.read();
     for sess in sessions.values() {
@@ -772,6 +828,32 @@ mod tests {
     fn pin_trim_is_applied() {
         let h = pin_hash("123456");
         assert!(check_pin(true, &h, " 123456 ").is_ok());
+    }
+
+    #[test]
+    fn remote_input_defaults_on_and_can_be_toggled_at_runtime() {
+        assert!(
+            HostConfig::default().allow_remote_input,
+            "默认应允许反向控制（与桥接层的默认值一致）"
+        );
+        let cfg = HostConfig {
+            name: "test-ri".into(),
+            port: 0,
+            media_port: 0,
+            discovery_port: 0,
+            ..Default::default()
+        };
+        let Ok(mut h) = CastHost::start(cfg) else {
+            eprintln!("起不来（端口/环境限制），跳过");
+            return;
+        };
+        assert!(h.allow_remote_input(), "启动后应是开着的");
+        // 运行中关掉——这个开关以前只活在 app 快照里，cast 侧根本读不到
+        h.set_allow_remote_input(false);
+        assert!(!h.allow_remote_input(), "关掉之后 cast 侧要能读到");
+        h.set_allow_remote_input(true);
+        assert!(h.allow_remote_input());
+        h.stop();
     }
 
     #[test]

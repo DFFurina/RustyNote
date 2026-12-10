@@ -204,6 +204,9 @@ impl CastBridge {
             quality: self.snap.quality.profile(),
             caps: Capabilities::lan_default(),
             network: rustynote_platform::hostname(),
+            // 把隐私开关交给 cast 侧：开关关掉时在网络层就回绝对端，
+            // 而不是收下来再丢（也顺便让对端知道自己被拒）。
+            allow_remote_input: self.cfg.allow_remote_input,
             ..HostConfig::default()
         };
         match CastHost::start(cfg) {
@@ -332,6 +335,11 @@ impl CastBridge {
     pub fn set_remote_input(&mut self, on: bool) {
         self.snap.allow_remote_input = on;
         self.cfg.allow_remote_input = on;
+        // 同步到 cast 侧：开关关掉时它会在网络层直接回绝对端，
+        // 而不是收下来再靠这里丢掉。
+        if let Some(h) = &self.host {
+            h.set_allow_remote_input(on);
+        }
     }
 
     pub fn set_host_only(&mut self, on: bool) {
