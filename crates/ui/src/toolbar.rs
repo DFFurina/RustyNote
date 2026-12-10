@@ -584,9 +584,9 @@ fn layer_group(ui: &mut Ui, t: &Theme, p: &UiCtx<'_>, out: &mut UiOutput) {
     {
         out.push(UiAction::UngroupSelection);
     }
-    if menu_item_w(ui, t, Extra::Clone.text(lang), "", out, UiAction::Clone) {
-        close = true;
-    }
+    // `menu_item_w` 返回「是否点了」；`layer_group` 没有菜单的 `close` 变量
+    // （那是菜单函数自己的），所以这里不设它。
+    let _ = menu_item_w(ui, t, Extra::Clone.text(lang), "", out, UiAction::Clone);
 }
 
 /// 自绘图标按钮（本文件内部用的薄封装，省得每处都写 7 个参数）。
