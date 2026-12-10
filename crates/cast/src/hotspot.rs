@@ -403,7 +403,15 @@ mod platform {
     }
 
     pub fn disable() -> Result<(), CastError> {
-        run("nmcli", &["connection", "down", CONN])?;
+        // **不能写死连接名**：`nmcli device wifi hotspot` 创建的连接叫什么由
+        // NetworkManager 决定（"Hotspot" / "hotspot-1" / "Hotspot-2" …），
+        // 同名已存在时它会自己加后缀。写死 "Hotspot" 会「能开、关不掉」。
+        //
+        // 所以先按真实名字找（`current()` 走的也是这条解析），找不到再回退到
+        // 约定名——回退是为了兼容极老的 NetworkManager，那里确实叫 "Hotspot"。
+        let name = current().map(|h| h.ssid).filter(|s| !s.is_empty());
+        let target = name.as_deref().unwrap_or(CONN);
+        run("nmcli", &["connection", "down", target])?;
         Ok(())
     }
 }
