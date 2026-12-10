@@ -13,6 +13,16 @@ pub const MAX_PAYLOAD: usize = 1200;
 /// 单帧最大字节数，超过即丢弃（防止恶意/异常包撑爆内存）。
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
+/// 同时**在拼**的帧数上限。
+///
+/// 没有它，对端只要持续发不同 `frame_id` 的**不完整**分片，`slots` 就会无限增长
+/// —— 而每个槽的 `parts` 最长约 `MAX_FRAME_BYTES / MAX_PAYLOAD`（≈27306 个元素、
+/// 约 437 KB），一千个 frame_id 就是数百 MB。**这是网络输入能换来的内存耗尽。**
+///
+/// 正常场景同时在拼的帧很少（UDP 允许重排，但不会重排到几十帧之外），
+/// 所以 64 既安全又宽裕。
+pub const MAX_PENDING_FRAMES: usize = 64;
+
 pub const FLAG_KEYFRAME: u8 = 0x01;
 pub const FLAG_LAST: u8 = 0x02;
 pub const FLAG_INTRA: u8 = 0x04;
@@ -224,6 +234,18 @@ impl Reassembler {
             return None;
         }
 
+        // 上限检查：**只对要新建槽的情况生效** —— 已经在拼的帧继续收它的分片，
+        // 不受上限影响（否则一次洪泛就会把正在传输的那一帧也饿死）。
+        if !self.slots.contains_key(&hdr.frame_id) && self.slots.len() >= MAX_PENDING_FRAMES {
+            self.bad += 1;
+            log::warn!(
+                "frag: 在拼帧数已达上限 {}，丢弃 frame={}",
+                MAX_PENDING_FRAMES,
+                hdr.frame_id
+            );
+            return None;
+        }
+
         let slot = self.slots.entry(hdr.frame_id).or_insert_with(|| Slot {
             ts_ms: hdr.ts_ms,
             keyframe: hdr.is_keyframe(),
@@ -296,6 +318,47 @@ impl Reassembler {
 
 #[cfg(test)]
 mod tests {
+
+    /// 按 17 字节头的实际格式拼一个分片包。
+    fn frag_pkt(frame_id: u32, idx: u16, total: u16, payload: &[u8]) -> Vec<u8> {
+        let mut b = Vec::with_capacity(FRAG_HDR_LEN + payload.len());
+        b.extend_from_slice(&frame_id.to_be_bytes());
+        b.extend_from_slice(&100u32.to_be_bytes()); // ts_ms
+        b.push(0); // flags
+        b.extend_from_slice(&idx.to_be_bytes());
+        b.extend_from_slice(&total.to_be_bytes());
+        b.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        b.extend_from_slice(payload);
+        b
+    }
+
+    #[test]
+    fn pending_frames_are_capped() {
+        let mut r = Reassembler::new(MAX_FRAME_BYTES);
+        // 每个 frame_id 只发**第一片**，所以永远拼不成一帧、槽会一直留着。
+        // 加上限之前，这样的包能让 slots 无限增长（每个槽约 437 KB）。
+        for id in 0..(MAX_PENDING_FRAMES as u32 + 50) {
+            let pkt = frag_pkt(id, 0, 4, &[0u8; 32]);
+            let _ = r.push(&pkt);
+        }
+        assert_eq!(
+            r.pending(),
+            MAX_PENDING_FRAMES,
+            "在拼帧数应被上限挡住（实际 {}）",
+            r.pending()
+        );
+
+        // 上限**不该饿死已经在拼的帧**：继续给 frame_id=0 发后续片，应能拼出来。
+        let mut done = None;
+        for idx in 1..4u16 {
+            let pkt = frag_pkt(0, idx, 4, &[7u8; 32]);
+            if let Some(f) = r.push(&pkt) {
+                done = Some(f);
+            }
+        }
+        assert!(done.is_some(), "已在拼的帧应能继续收齐，不被上限挡住");
+    }
+
     use super::*;
 
     #[test]
