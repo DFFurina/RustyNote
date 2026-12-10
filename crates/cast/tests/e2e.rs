@@ -437,7 +437,7 @@ fn loopback_pin_reject_then_accept_and_stream() {
         assert!(!stats.is_empty(), "应登记会话统计");
         for (id, s) in &stats {
             println!(
-                "[cast-bench] session={id} sent={} dropped={} bytes={} enc_us={} cap_us={} lat_ms={} quality={:?}",
+                "[cast-e2e-bench] session={id} sent={} dropped={} bytes={} enc_us={} cap_us={} lat_ms={} quality={:?}",
                 s.frames_sent,
                 s.frames_dropped,
                 s.bytes_sent,

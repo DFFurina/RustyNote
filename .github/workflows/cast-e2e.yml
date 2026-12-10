@@ -68,8 +68,15 @@ jobs:
       # 为什么单独一步：`cargo test` **默认捕获测试的 stdout**，而 ci.yml 里的
       # `cargo test --workspace` 就是这么跑的 —— 所以基线打印在那儿根本看不见。
       # 这里加 `--nocapture`，并且放在**投屏专属**的 workflow 里，语义也对。
-      - name: 投屏性能基线（同进程 e2e · 输出 [cast-bench]）
+      - name: 投屏性能基线（同进程 e2e · 输出 [cast-e2e-bench]）
         run: cargo test --release -p rustynote-cast --test e2e -- --nocapture
+
+      # 编码基准：只测「合成 → 缩放 → 编码 → 解码」，不需要第二个进程、不需要网络。
+      # 与上一步分工：这一步回答「编码本身多快」，上一步回答「整条链路端到端多久」。
+      # 只让 Linux 跑：数字与平台无关，而且省得为 `./` 与 `.\` 写平台分支。
+      - name: 投屏编码基准（rnote bench-cast · 输出 [cast-enc-bench]）
+        if: runner.os == 'Linux'
+        run: ./target/release/rnote bench-cast 20
 
       - name: 投屏回环（Linux · 走发现）
         if: runner.os == 'Linux'

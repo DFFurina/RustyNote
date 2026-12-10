@@ -506,7 +506,7 @@ fn cmd_to_png(src: Option<PathBuf>, dst: Option<PathBuf>) -> Result<()> {
 
 /// 投屏编码基准：逐画质档测「合成 → 缩放 → 编码 → 解码」各段耗时。
 ///
-/// 输出一行机器可解析的 `[cast-bench]`，与 `--bench-startup` / `--bench-interaction`
+/// 输出一行机器可解析的 `[cast-enc-bench]`，与 `--bench-startup` / `--bench-interaction`
 /// 同一风格。存在的理由：端到端那个基准（`tests/e2e.rs`）要走两个进程 + 网络 + 发现，
 /// 所以改一次编码参数没法立刻知道快了还是慢了 —— 这里只测编码本身。
 ///
@@ -521,7 +521,7 @@ fn cmd_bench_cast(args: &[String]) -> Result<()> {
 
     // 用 1080p：多数档位的 max_width 低于它，缩放分支才会真的走到。
     let (w, h) = (1920u32, 1080u32);
-    println!("[cast-bench] rounds={rounds} src={w}x{h}");
+    println!("[cast-enc-bench] rounds={rounds} src={w}x{h}");
 
     for preset in QualityPreset::ALL {
         let q = preset.profile();
@@ -555,7 +555,7 @@ fn cmd_bench_cast(args: &[String]) -> Result<()> {
                 Ok(chunks) => bytes += chunks.iter().map(|c| c.len() as u64).sum::<u64>(),
                 Err(e) => {
                     ok = false;
-                    eprintln!("[cast-bench] {preset:?} 编码失败：{e}");
+                    eprintln!("[cast-enc-bench] {preset:?} 编码失败：{e}");
                     break;
                 }
             }
@@ -579,7 +579,7 @@ fn cmd_bench_cast(args: &[String]) -> Result<()> {
         let dec_us = t3.elapsed().as_micros() as u64;
 
         println!(
-            "[cast-bench] preset={preset:?} encoder={} scaled={scaled} {ew}x{eh} \
+            "[cast-enc-bench] preset={preset:?} encoder={} scaled={scaled} {ew}x{eh} \
 synth_us={synth_us} down_us={down_us} enc_us={enc_us} bytes_per_frame={} enc_ok={ok} \
 intra_dec_ok={dec_ok} intra_dec_us={dec_us} openh264={}",
             enc.name(),
