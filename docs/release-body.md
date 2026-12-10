@@ -3,7 +3,34 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test34）：静默失败审计 —— 结论是**没有这种地方**
+## 这一版（test35）：修一个真 bug —— Linux 热点"能开、关不掉"
+
+### 问题
+
+`nmcli device wifi hotspot ssid X password Y` 创建的连接**叫什么由 NetworkManager 决定**：通常是 `Hotspot`，但同名已存在时它会自己加后缀（`hotspot-1` / `Hotspot-2` …）。
+
+而 `disable()` **写死了连接名**：
+
+```rust
+const CONN: &str = "Hotspot";
+pub fn disable() -> Result<(), CastError> {
+    run("nmcli", &["connection", "down", CONN])?;   // 名字对不上就失败
+}
+```
+
+**结果：能开、关不掉。**
+
+而**同一文件里的 `current()` 恰恰是扫真实连接名**的（`parse_nmcli_hotspot` 按 NAME 列找 wifi 类型里含 `hotspot`/`ap`/`热点` 的）—— 说明作者知道名字不定，**却只在一个地方用了这个认知**。
+
+### 修
+
+先按真实名字找，找不到再回退到约定名（兼容极老的 NetworkManager，那里确实叫 `Hotspot`）。
+
+### 顺带说
+
+`HotspotInfo` 的 `ssid` 字段在 Linux 分支里装的其实是**连接名**（因为 `parse_nmcli_hotspot` 取的是 NAME 列）。字段名有歧义 —— 但这是既有设计，**这一版不动它**：只修真正的 bug，不顺手重构。
+
+## 上一版（test34）：静默失败审计
 
 你最初那句"**点截图没反应**"属于一类专项问题：**失败被吞掉，界面不给任何提示**。做了一次专项排查：
 
