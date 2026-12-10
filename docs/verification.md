@@ -289,6 +289,43 @@ CPU             8 核
 **判据**：`Err(_) =>` 本身不是罪，**吞掉之后什么都不做**才是。这 6 处要么转成了别的
 动作，要么给用户说了话。
 
+
+### 6.0.1 网络输入能撑大的集合（内存耗尽面）—— 2026-12 审计
+
+**起因**：在 `frag::Reassembler::slots` 上找到一个真问题 —— 它用
+`slots.entry(frame_id).or_insert_with(...)` 建槽而**没有上限**，对端持续发不同
+`frame_id` 的不完整分片就能让内存涨到数百 MB（每个槽的 `parts` 最长约 437 KB）。
+**已修**：加 `MAX_PENDING_FRAMES = 64`，且**只对"要新建槽"生效**（避免上限把正在
+传输的那一帧也饿死）。
+
+修完顺手把同类面扫了一遍：**所有由网络输入驱动、由代码插入的集合**，逐个看它靠什么受限。
+
+| 集合 | 位置 | 靠什么受限 |
+| --- | --- | --- |
+| `slots` | `cast/src/frag.rs` | **本轮新加** `MAX_PENDING_FRAMES = 64` |
+| `map` | `cast/src/device.rs` | `DEVICE_TTL_MS = 6000` 过期淘汰 |
+| `buf` | `cast/src/wire.rs` | 单行上限 4 MB |
+| `devices` | `app/src/cast_bridge.rs` | `retain(is_alive(now))`（561 行）+ 断开时 `clear()` |
+| `stats` | `app/src/cast_bridge.rs` | **只对 `snap.connected` 那一个 id 插入** → 最多一条 |
+| `recent` | `app/src/config.rs` | `prune_recent` |
+| `laser` | `app/src/core.rs` | `laser_ttl_ms = 900` 过期 |
+| `cmds` | `app/src/core.rs` | 每帧取走并清空 |
+| `map` / `page_version` | `app/src/thumbs.rs` | 每页一条 |
+| `lines` | `app/src/main.rs` | 命令行参数，量级为个位数 |
+
+**结论：内存耗尽这一类，除 `frag::slots` 外没有第二处。**
+
+### 关于这次审计的脚本：**没挂进 CI，因为它的判定不够可靠**
+
+写了 `tools/audit_unbounded.py`（找集合字段 + 插入点 + 有没有上限迹象），
+但**它的"有没有上限"是看整个文件里是否存在 `MAX_*` / `retain` / `.len() >=`** ——
+**这会把 `frag.rs` 在我修之前也判成"有"**（因为那文件里有 `MAX_FRAME_BYTES`）。
+
+**假阴性，抓不到真问题。** 所以它**不挂 CI**：挂了只是多一个绿灯，
+而**让人误以为这一面被守住了，比没有检查更糟**。
+
+上面的表是**手工逐个核**出来的 —— 只有 11 个，核得动。
+
 ### 6.1 本机的其它环境事实
 
 - 无交互式桌面会话，所以任何依赖桌面 API 的路径（DXGI 抓屏、GDI、系统输入注入）都无法在本地实测。
