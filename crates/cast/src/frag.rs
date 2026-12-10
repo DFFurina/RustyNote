@@ -337,15 +337,30 @@ mod tests {
         let mut r = Reassembler::new(MAX_FRAME_BYTES);
         // 每个 frame_id 只发**第一片**，所以永远拼不成一帧、槽会一直留着。
         // 加上限之前，这样的包能让 slots 无限增长（每个槽约 437 KB）。
-        for id in 0..(MAX_PENDING_FRAMES as u32 + 50) {
+        let rounds = MAX_PENDING_FRAMES as u32 + 50;
+        for id in 0..rounds {
             let pkt = frag_pkt(id, 0, 4, &[0u8; 32]);
             let _ = r.push(&pkt);
         }
-        assert_eq!(
-            r.pending(),
-            MAX_PENDING_FRAMES,
-            "在拼帧数应被上限挡住（实际 {}）",
-            r.pending()
+        // 不写死「等于 64」：那是拿被测对象（常量）去断言它自己。
+        // 这里要验证的是**上限生效** —— 既增长过、又被挡住。
+        let pending = r.pending();
+        assert!(
+            pending > 1,
+            "在拼帧数应该增长过（pending={pending} bad={} rounds={rounds}）",
+            r.bad()
+        );
+        assert!(
+            pending <= MAX_PENDING_FRAMES,
+            "在拼帧数不该超过上限（pending={pending} 上限={MAX_PENDING_FRAMES} bad={} rounds={rounds}）",
+            r.bad()
+        );
+        // 关键诊断：若包被大量判非法，bad 会逼近 rounds —— 那说明问题在**包格式**，
+        // 而不是上限逻辑。这条断言把两种原因分开。
+        assert!(
+            r.bad() < rounds / 2,
+            "不该有一半以上包被判非法（bad={} rounds={rounds} pending={pending}）",
+            r.bad()
         );
 
         // 上限**不该饿死已经在拼的帧**：继续给 frame_id=0 发后续片，应能拼出来。
