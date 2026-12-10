@@ -3,7 +3,44 @@
 > 这份文本会作为 GitHub Release 的正文，下载页面上直接能看到。
 > 只写「怎么开始」「能测什么」「还没接线什么」，不写路线图。
 
-## 这一版（test50）：三个 `.db` 的**真实技术栈**与完整表结构
+## 这一版（test51）：`.enb` vs `.enbx` 的**精确差异**，与用户库的位置规则
+
+### `.enb` 与 `.enbx` 到底差在哪
+
+原分析把这列为**仍未定**。两个适配器其实就在产物里（`Cvte.EasiNote.Business`）：
+
+| | `.enb` | `.enbx` |
+| --- | --- | --- |
+| `VersionPath` | `"Document.xml"` | `"Document.xml"`（**相同**） |
+| 版本号取法 | `Package > Data > DocumentVersion` | **`Document > DocumentVersion`** |
+| 空文本容错 | 无 | 有：空白时直接给 `"1.0"` |
+
+**结论：容器层几乎一样**（ZIP + OPC + `Document.xml`），差异**只在根元素路径与一个容错分支**。所以"`.enb` vs `.enbx`"**不是两种容器格式，而是同一容器下的两个业务版本**。
+
+**对 RustyNote 的直接用处**：`crates/scene/src/enbx.rs` 若要读 `.enb`，只需把取版本的路径从 `Document/DocumentVersion` 换成 `Package/Data/DocumentVersion`。
+
+### 用户课件库的位置规则
+
+原判「需在真实安装环境观察」——**不必**：
+
+```csharp
+string text  = Path.Combine(EN.Path.DataFolder, "ThumbnailTask");
+string text2 = Path.Combine(text, "ThumbnailTask.db");
+if (!File.Exists(text2))
+    File.Copy(Path.Combine(EN.Path.ApplicationStartupPath, "DbResource", "ThumbnailTask.db"), text2, true);
+```
+
+**规则**：用户库在 `EN.Path.DataFolder\<类型子目录>\<名>.db`，**由安装目录的模板首次复制而来**。
+
+**「从模板复制」这件事本身就是答案** —— 它解释了为什么安装包里那三个库是空的。
+
+### 进度：13 条 → 已结 10 条
+
+剩 **2 条半**：第 8 条（按钮键逐条映射 —— 需要 XAML 或截图）、第 13 条（CEFMirror 的 CEF 路径 —— 需要运行期）、以及内容 XML 的 schema（需要真实课件样本）。
+
+**这三条是货真价实需要外部条件的** —— 与前 10 条不同。**这条线到此为止是合理的。**
+
+## 上一版（test50）：三个 `.db` 的真实技术栈
 
 ### 原判两层都错
 
