@@ -12,6 +12,7 @@
 //! 与接收路径**，Host 侧只有一条解码路径。
 
 pub mod proto;
+pub mod server;
 
 /// 默认端口。HTTPS 与 WebSocket **共用同一个端口**（WS 就是 HTTP 升级出来的）。
 ///
