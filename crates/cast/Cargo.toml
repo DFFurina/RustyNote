@@ -17,6 +17,10 @@ log = { workspace = true }
 parking_lot = { workspace = true }
 socket2 = { workspace = true }
 if-addrs = { workspace = true }
+# 网页投屏那条路（见 src/web/）
+tungstenite = { workspace = true }
+rustls = { workspace = true }
+rcgen = { workspace = true }
 rand = { workspace = true }
 zstd = { workspace = true }
 lz4_flex = { workspace = true }

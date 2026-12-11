@@ -58,6 +58,11 @@ flate2 = "1"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 base64 = "0.22"
+# 网页投屏：HTTPS + WebSocket。都走同步接口 —— 本仓库没有 async 运行时，
+# 这里也不引（连接数很少，同步足够，而且少一层复杂度）。
+tungstenite = "0.30"
+rustls = "0.23"
+rcgen = { version = "0.14", features = ["crypto"] }
 
 # ---- 网络 ----
 socket2 = "0.6"

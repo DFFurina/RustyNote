@@ -24,6 +24,7 @@ pub mod host;
 pub mod hotspot;
 pub mod net;
 pub mod quality;
+pub mod web;
 pub mod wire;
 
 pub use capture::{CaptureSource, CapturedFrame, DiffState, DirtyRect};
@@ -44,6 +45,7 @@ pub use host::{CastHost, HostConfig};
 pub use hotspot::{HotspotController, HotspotInfo};
 pub use net::{diagnose, NetworkDiag};
 pub use quality::{QualityGovernor, Sample};
+pub use web::{WebConfig, DEFAULT_WEB_PORT, PAGE_HTML};
 
 /// 8 位十六进制随机标识，用于会话 id / 设备 id 后缀。
 pub fn short_id() -> String {
